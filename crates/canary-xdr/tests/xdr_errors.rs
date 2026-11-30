@@ -23,7 +23,7 @@ use canary_xdr::{
     encode_ledger_header, encode_transaction_envelope, DecodedValue, XdrDecodeError, XdrTypeName,
 };
 use stellar_xdr::{
-    ContractExecutable, Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, ScVal,
+    ContractExecutable, Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, ReadXdr, ScVal,
     StellarValue, TransactionEnvelope, WriteXdr,
 };
 
@@ -65,6 +65,42 @@ fn stellar_value_bytes() -> Vec<u8> {
     StellarValue::default()
         .to_xdr(Limits::none())
         .expect("the default StellarValue encodes")
+}
+
+fn sc_val_bytes() -> Vec<u8> {
+    ScVal::Bool(true)
+        .to_xdr(Limits::none())
+        .expect("the ScVal encodes")
+}
+
+fn contract_executable_bytes() -> Vec<u8> {
+    ContractExecutable::Wasm(Hash([2; 32]))
+        .to_xdr(Limits::none())
+        .expect("the ContractExecutable encodes")
+}
+
+/// `ScVal`, `StellarValue` and `ContractExecutable` are decoded through the
+/// generic `decode` entry point, which surfaces `stellar_xdr::Error` rather
+/// than the typed `XdrDecodeError`. Independently verify that `ReadXdr` stops
+/// at the exact end of the valid payload when trailing bytes are present.
+fn assert_cursor_stops_at_valid_end(type_name: XdrTypeName, valid: &[u8]) {
+    let mut oversized = valid.to_vec();
+    oversized.extend(std::iter::repeat_n(0u8, 4));
+
+    let mut cursor = std::io::Cursor::new(oversized.as_slice());
+    let mut limited = stellar_xdr::Limited::new(&mut cursor, Limits::none());
+    let read = match type_name {
+        XdrTypeName::ScVal => ScVal::read_xdr(&mut limited).map(|_| ()),
+        XdrTypeName::StellarValue => StellarValue::read_xdr(&mut limited).map(|_| ()),
+        XdrTypeName::ContractExecutable => ContractExecutable::read_xdr(&mut limited).map(|_| ()),
+        other => panic!("no generic trailing-byte case for {other}"),
+    };
+    read.expect("the valid prefix must decode");
+    assert_eq!(
+        limited.inner.position(),
+        valid.len() as u64,
+        "trailing bytes must be reported at the end of the valid {type_name}"
+    );
 }
 
 /// Asserts `err` is `InvalidXdr` for `expected_type_name` and returns the
@@ -316,19 +352,9 @@ fn trailing_bytes_after_a_complete_value_are_rejected() {
     // through the generic decoder; it must reject the suffix for every one of
     // them rather than accepting the complete prefix and ignoring the rest.
     let samples = [
-        (
-            XdrTypeName::ScVal,
-            ScVal::Bool(true)
-                .to_xdr(Limits::none())
-                .expect("the sample ScVal encodes"),
-        ),
+        (XdrTypeName::ScVal, sc_val_bytes()),
         (XdrTypeName::StellarValue, stellar_value_bytes()),
-        (
-            XdrTypeName::ContractExecutable,
-            ContractExecutable::Wasm(Hash([2; 32]))
-                .to_xdr(Limits::none())
-                .expect("the sample ContractExecutable encodes"),
-        ),
+        (XdrTypeName::ContractExecutable, contract_executable_bytes()),
     ];
     for (type_name, bytes) in samples {
         for extra in [1usize, 4, 64] {
@@ -350,6 +376,7 @@ fn trailing_bytes_after_a_complete_value_are_rejected() {
                  invalid XDR, got {err:?}"
             );
         }
+        assert_cursor_stops_at_valid_end(type_name, &bytes);
     }
 }
 

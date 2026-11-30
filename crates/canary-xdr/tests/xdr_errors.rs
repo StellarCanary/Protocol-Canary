@@ -81,17 +81,11 @@ fn contract_executable_bytes() -> Vec<u8> {
 
 /// `ScVal`, `StellarValue` and `ContractExecutable` are decoded through the
 /// generic `decode` entry point, which surfaces `stellar_xdr::Error` rather
-/// than the typed `XdrDecodeError`. Assert it rejects a complete value with a
-/// suffix, and that the reader stops exactly at the end of the valid value —
-/// the byte offset the typed `InvalidXdr` variant reports for the dedicated
-/// decoders.
-fn assert_generic_trailing_bytes_rejected(type_name: XdrTypeName, valid: &[u8]) {
+/// than the typed `XdrDecodeError`. Independently verify that `ReadXdr` stops
+/// at the exact end of the valid payload when trailing bytes are present.
+fn assert_cursor_stops_at_valid_end(type_name: XdrTypeName, valid: &[u8]) {
     let mut oversized = valid.to_vec();
     oversized.extend(std::iter::repeat_n(0u8, 4));
-    assert!(
-        decode(type_name, &to_base64(&oversized)).is_err(),
-        "generic decode must reject trailing bytes for {type_name}"
-    );
 
     let mut cursor = std::io::Cursor::new(oversized.as_slice());
     let mut limited = stellar_xdr::Limited::new(&mut cursor, Limits::none());
@@ -358,19 +352,9 @@ fn trailing_bytes_after_a_complete_value_are_rejected() {
     // through the generic decoder; it must reject the suffix for every one of
     // them rather than accepting the complete prefix and ignoring the rest.
     let samples = [
-        (
-            XdrTypeName::ScVal,
-            ScVal::Bool(true)
-                .to_xdr(Limits::none())
-                .expect("the sample ScVal encodes"),
-        ),
+        (XdrTypeName::ScVal, sc_val_bytes()),
         (XdrTypeName::StellarValue, stellar_value_bytes()),
-        (
-            XdrTypeName::ContractExecutable,
-            ContractExecutable::Wasm(Hash([2; 32]))
-                .to_xdr(Limits::none())
-                .expect("the sample ContractExecutable encodes"),
-        ),
+        (XdrTypeName::ContractExecutable, contract_executable_bytes()),
     ];
     for (type_name, bytes) in samples {
         for extra in [1usize, 4, 64] {
@@ -392,6 +376,7 @@ fn trailing_bytes_after_a_complete_value_are_rejected() {
                  invalid XDR, got {err:?}"
             );
         }
+        assert_cursor_stops_at_valid_end(type_name, &bytes);
     }
 }
 

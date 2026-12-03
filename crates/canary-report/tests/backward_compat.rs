@@ -492,8 +492,7 @@ fn test_all_golden_corpus_files_exist_and_parse() {
 
     assert!(
         golden_dir.exists(),
-        "golden directory must exist at {:?}",
-        golden_dir
+        "golden directory must exist at {golden_dir:?}"
     );
 
     let entries: Vec<_> = std::fs::read_dir(&golden_dir)

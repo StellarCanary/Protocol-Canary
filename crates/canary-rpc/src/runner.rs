@@ -637,7 +637,7 @@ impl RpcFixture {
         // A bad `[request]` is reported even for a method the engine does
         // not run yet, so the author sees it before the method is wired up.
         let request = if crate::request::is_known_method(method_name) {
-            crate::request::validate_request(method_name, table.get("request")).map_err(&invalid)?
+            crate::request::validate_request(method_name, table.get("request")).map_err(invalid)?
         } else {
             None
         };

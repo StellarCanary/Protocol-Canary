@@ -750,7 +750,7 @@ mod tests {
                 assert_eq!(found, 999);
                 assert_eq!(expected, SCHEMA_VERSION);
             }
-            _ => panic!("Expected UnsupportedSchemaVersion error, got {:?}", err),
+            _ => panic!("Expected UnsupportedSchemaVersion error, got {err:?}"),
         }
     }
 

@@ -270,13 +270,11 @@ fn lock_fails_when_destination_is_unwritable() {
     let err_msg = stderr(&output);
     assert!(
         err_msg.contains("permission") || err_msg.contains("Permission"),
-        "stderr must mention permission error; got: {}",
-        err_msg
+        "stderr must mention permission error; got: {err_msg}"
     );
     assert!(
         err_msg.contains(&*lockfile.to_string_lossy()),
-        "stderr must name the lockfile path; got: {}",
-        err_msg
+        "stderr must name the lockfile path; got: {err_msg}"
     );
 
     // No orphaned .tmp file must remain.

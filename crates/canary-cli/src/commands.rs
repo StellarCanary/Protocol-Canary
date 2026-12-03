@@ -1624,11 +1624,10 @@ async fn run_fixture_pack_inner(args: FixturePackArgs) -> Result<ExitCode, Canar
             CanaryError::Configuration(format!("pack contains a symbolic link: {}", path.display()))
         }
         PackError::InvalidPath { path, reason } => {
-            CanaryError::Configuration(format!("invalid pack path {}: {reason}", path))
+            CanaryError::Configuration(format!("invalid pack path {path}: {reason}"))
         }
         PackError::CaseCollision { first, second } => CanaryError::Configuration(format!(
-            "pack paths {} and {} differ only by letter case",
-            first, second
+            "pack paths {first} and {second} differ only by letter case"
         )),
         PackError::BadReference {
             file,

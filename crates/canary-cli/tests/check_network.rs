@@ -49,8 +49,7 @@ async fn a_failing_get_network_call_surfaces_the_error() {
     );
     assert!(
         text.contains("Internal Server Error") || text.contains("500"),
-        "Output was: {}",
-        text
+        "Output was: {text}"
     );
 
     let json_output = run_in(
@@ -73,8 +72,7 @@ async fn a_failing_get_network_call_surfaces_the_error() {
         .expect("Network error field should be present and a string");
     assert!(
         error_text.contains("Internal Server Error") || error_text.contains("500"),
-        "JSON error was: {}",
-        error_text
+        "JSON error was: {error_text}"
     );
 }
 

@@ -87,9 +87,9 @@ fn unicode_config_and_fixtures_dir_are_handled_by_check() {
         &[
             "check",
             "--config",
-            &format!("{}/.stellar-canary.toml", root_str),
+            &format!("{root_str}/.stellar-canary.toml"),
             "--fixtures-dir",
-            &format!("{}/fixtures", root_str),
+            &format!("{root_str}/fixtures"),
             "--project-root",
             root_str,
             "--json",
@@ -119,7 +119,7 @@ fn unicode_config_and_fixtures_dir_are_handled_by_check() {
 #[test]
 fn unicode_missing_config_displays_path_in_diagnostics() {
     let cwd = TempProject::new("missing-config-cwd");
-    let config_path = std::env::temp_dir().join(format!("{}-config", CONFIG_UNICODE_DIR));
+    let config_path = std::env::temp_dir().join(format!("{CONFIG_UNICODE_DIR}-config"));
     std::fs::create_dir_all(&config_path).expect("failed to create temp config dir");
     let _config_file = config_path.join(".stellar-canary.toml");
     // Don't write the config file - it will be missing.
@@ -148,8 +148,7 @@ fn unicode_missing_config_displays_path_in_diagnostics() {
     let err_msg = stderr(&output);
     assert!(
         err_msg.contains(CONFIG_UNICODE_DIR),
-        "error must contain the unicode config path; got: {}",
-        err_msg
+        "error must contain the unicode config path; got: {err_msg}"
     );
 }
 
@@ -182,7 +181,6 @@ fn unicode_missing_fixtures_dir_displays_path_in_diagnostics() {
     // The unicode path should appear in the error output.
     assert!(
         err_msg.contains(FIXTURES_UNICODE_DIR),
-        "error must contain the unicode fixtures dir path; got: {}",
-        err_msg
+        "error must contain the unicode fixtures dir path; got: {err_msg}"
     );
 }

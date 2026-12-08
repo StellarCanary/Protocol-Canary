@@ -163,7 +163,7 @@ impl JUnitReporter {
                 continue;
             }
 
-            let classname = format!("stellar-canary.{}", surface);
+            let classname = format!("stellar-canary.{surface}");
             let mut counts = Counts::default();
             let mut cases = String::new();
 

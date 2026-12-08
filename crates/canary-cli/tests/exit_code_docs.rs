@@ -96,8 +96,7 @@ fn the_documented_table_matches_the_exit_code_enum() {
             | ExitCode::VerificationFailure => {
                 assert!(
                     ExitCode::ALL.contains(&variant),
-                    "ExitCode::ALL is missing variant {:?}",
-                    variant
+                    "ExitCode::ALL is missing variant {variant:?}"
                 );
             }
         }

@@ -82,6 +82,26 @@ jobs:
       - name: cargo +1.88.0 clippy
         run: cargo +1.88.0 clippy --workspace --all-targets --locked -- -D warnings
 
+  cap87-host-conformance:
+    name: CAP-87 Soroban host conformance (Rust 1.91.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0 toolchain
+        run: rustup toolchain install 1.91.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Check standalone harness formatting
+        run: cargo +1.91.0 fmt --manifest-path tests/cap87-env/Cargo.toml -- --check
+
+      - name: Run CAP-87 host conformance tests
+        run: cargo +1.91.0 test --manifest-path tests/cap87-env/Cargo.toml --test cap87_ml_dsa_env
+
+      - name: Clippy standalone harness
+        run: cargo +1.91.0 clippy --manifest-path tests/cap87-env/Cargo.toml --all-targets -- -D warnings
+
   canonical-pack:
     name: canonical fixture pack (${{ matrix.pack }})
     runs-on: ubuntu-latest

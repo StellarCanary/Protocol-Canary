@@ -246,3 +246,41 @@ fn a_diff_of_the_same_reports_is_repeatable() {
     let second = project.diff("current.json", "baseline.json");
     assert_eq!(stdout(&first), stdout(&second));
 }
+
+#[test]
+fn duplicate_fixture_ids_exit_two_with_empty_stdout() {
+    let project = DiffProject::new("diff-duplicate-id");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report(
+        "current.json",
+        28,
+        &[("p28-xdr-1", "xdr", "pass"), ("p28-xdr-1", "xdr", "fail")],
+    );
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.to_lowercase().contains("duplicate") && message.contains("p28-xdr-1"),
+        "error must explain duplicate identity, got: {message}"
+    );
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn empty_reports_exit_zero_with_no_change_and_empty_flags() {
+    let project = DiffProject::new("diff-empty-reports");
+    project.write_report("baseline.json", 28, &[]);
+    project.write_report("current.json", 28, &[]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(value["verdict"], "no-change");
+    assert_eq!(value["emptyBaseline"], true);
+    assert_eq!(value["emptyCurrent"], true);
+}

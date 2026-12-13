@@ -290,3 +290,20 @@ failure in a run that does execute fixtures.
 
 `stellar-canary 0.1.1` and earlier exited `0` with `Status: PASS` in these
 cases.
+
+## CI examples
+
+A typical CI gate pins the fixture pack with `--locked`, treats warnings as
+failures with `--fail-on-warning`, and replays recent live RPC/Soroban responses
+within a short `--live-cache-ttl` window to stay under provider rate limits:
+
+```bash
+stellar-canary check --locked --fail-on-warning --live-cache-ttl 300
+```
+
+Combine those flags with `--json` and `--output` to capture a machine-readable
+report for downstream diffing or artifact upload:
+
+```bash
+stellar-canary check --locked --fail-on-warning --live-cache-ttl 300 --cache-dir .canary-cache --json --output report.json
+```

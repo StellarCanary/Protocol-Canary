@@ -37,7 +37,7 @@ Options:
 
 | Argument | Description |
 |---|---|
-| `<PATH>` | Required positional argument naming the fixture pack directory to verify. Must exist and be a directory. |
+| `<PATH>` | Required positional argument naming the fixture pack directory to verify. Must exist and be a directory (archive files such as `.tar.gz` or `.zip` are not supported and exit `2`). |
 | `--registry <PATH>` | Optional path to the registry manifest (`registry-v1.json` schema). When omitted, defaults to `registry.json` inside the root of the specified pack directory (`<PATH>/registry.json`). |
 
 ## Verification behavior

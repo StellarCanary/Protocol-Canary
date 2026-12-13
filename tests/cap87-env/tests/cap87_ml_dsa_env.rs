@@ -111,78 +111,75 @@ macro_rules! cap87_suite {
             }
 
             #[test]
+            #[should_panic(expected = "Error(Crypto, InvalidInput)")]
             fn rejects_wrong_message() {
                 let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let mut wrong_msg = MESSAGE.to_vec();
                 wrong_msg[0] ^= 0x01;
-                let res = client.$try_method(
+                client.$method(
                     &bytes_n::<$pk_len>(&env, &pk),
                     &bytes_from_slice(&env, &wrong_msg),
                     &bytes_n::<$sig_len>(&env, &sig),
                     &bytes_from_slice(&env, CONTEXT),
                 );
-                assert!(res.is_err(), "wrong message must fail host verification");
             }
 
             #[test]
+            #[should_panic(expected = "Error(Crypto, InvalidInput)")]
             fn rejects_wrong_context() {
                 let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let mut wrong_ctx = CONTEXT.to_vec();
                 wrong_ctx[0] ^= 0x01;
-                let res = client.$try_method(
+                client.$method(
                     &bytes_n::<$pk_len>(&env, &pk),
                     &bytes_from_slice(&env, MESSAGE),
                     &bytes_n::<$sig_len>(&env, &sig),
                     &bytes_from_slice(&env, &wrong_ctx),
                 );
-                assert!(res.is_err(), "wrong context must fail host verification");
             }
 
             #[test]
+            #[should_panic(expected = "Error(Crypto, InvalidInput)")]
             fn rejects_wrong_public_key() {
                 let (env, client) = setup();
                 let (_pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let (alt_pk, _alt_sig) = sign_fixture::<$param>(ALT_SEED, MESSAGE, CONTEXT);
-                let res = client.$try_method(
+                client.$method(
                     &bytes_n::<$pk_len>(&env, &alt_pk),
                     &bytes_from_slice(&env, MESSAGE),
                     &bytes_n::<$sig_len>(&env, &sig),
                     &bytes_from_slice(&env, CONTEXT),
                 );
-                assert!(res.is_err(), "wrong public key must fail host verification");
             }
 
             #[test]
+            #[should_panic(expected = "Error(Crypto, InvalidInput)")]
             fn rejects_corrupted_signature() {
                 let (env, client) = setup();
                 let (pk, mut sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 sig[0] ^= 0xff;
-                let res = client.$try_method(
+                client.$method(
                     &bytes_n::<$pk_len>(&env, &pk),
                     &bytes_from_slice(&env, MESSAGE),
                     &bytes_n::<$sig_len>(&env, &sig),
                     &bytes_from_slice(&env, CONTEXT),
                 );
-                assert!(
-                    res.is_err(),
-                    "corrupted signature must fail host verification"
-                );
             }
 
             #[test]
+            #[should_panic(expected = "Error(Crypto, InvalidInput)")]
             fn rejects_oversized_context_over_255_bytes() {
                 let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let overlong_ctx = [0xabu8; 256];
-                let res = client.$try_method(
+                client.$method(
                     &bytes_n::<$pk_len>(&env, &pk),
                     &bytes_from_slice(&env, MESSAGE),
                     &bytes_n::<$sig_len>(&env, &sig),
                     &bytes_from_slice(&env, &overlong_ctx),
                 );
-                assert!(res.is_err(), "context > 255 bytes must be rejected by host");
             }
         }
     };

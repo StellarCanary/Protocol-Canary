@@ -510,7 +510,7 @@ pub struct InspectArgs {
     pub fixture: Option<String>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
+    /// directory). Relative `--config` and `--fixtures-dir`
     /// paths are resolved against it. The root is never searched for in
     /// parent directories.
     #[arg(long = "project-root", value_name = "PATH")]
@@ -588,7 +588,7 @@ pub struct FixturesArgs {
     pub fixtures_dir: Option<PathBuf>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
+    /// directory). Relative `--config` and `--fixtures-dir`
     /// paths are resolved against it. The root is never searched for in
     /// parent directories.
     #[arg(long = "project-root", value_name = "PATH")]

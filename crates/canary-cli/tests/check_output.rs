@@ -240,3 +240,57 @@ fn a_read_only_output_directory_is_a_clean_configuration_error() {
         "a permission error must be reported, never unwrapped into a panic; stderr: {err}"
     );
 }
+
+fn seed_cached_status(dir: &TempProject, status: &str) {
+    let first = run_in(&dir.path, &["check", "--offline"]);
+    assert_eq!(first.status.code(), Some(0), "{}", stdout(&first));
+
+    let cache_dir = dir.path.join(".stellar-canary-cache");
+    let entry_path = std::fs::read_dir(&cache_dir)
+        .unwrap()
+        .next()
+        .expect("check should cache the XDR result")
+        .unwrap()
+        .path();
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&entry_path).unwrap()).unwrap();
+    entry["result"]["status"] = serde_json::Value::String(status.into());
+    std::fs::write(&entry_path, serde_json::to_vec_pretty(&entry).unwrap()).unwrap();
+}
+
+#[test]
+fn quiet_mode_reports_warning_status_and_exits_zero() {
+    let dir = passing_offline_project("check-output-quiet-warning");
+    seed_cached_status(&dir, "warning");
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "Status: WARNING");
+}
+
+#[test]
+fn quiet_mode_reports_not_ready_status_and_exits_one() {
+    let dir = TempProject::new("check-output-quiet-fail");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write(
+        "fixtures/p28-xdr-1.toml",
+        &xdr_fixture("p28-xdr-1", DECODE_FAILURE_BASE64),
+    );
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "Status: NOT READY");
+}
+
+#[test]
+fn quiet_mode_reports_error_status_and_exits_three() {
+    let dir = passing_offline_project("check-output-quiet-error");
+    seed_cached_status(&dir, "error");
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "Status: ERROR");
+}

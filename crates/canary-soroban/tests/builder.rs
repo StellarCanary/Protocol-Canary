@@ -682,7 +682,32 @@ fn duplicate_map_keys_are_rejected() {
         (ScValInput::U32(1), ScValInput::U32(1)),
         (ScValInput::U32(1), ScValInput::U32(2)),
     ])]);
-    assert!(matches!(err, BuilderError::DuplicateMapKey), "{err:?}");
+    assert!(
+        matches!(&err, BuilderError::DuplicateMapKey { key } if key.contains("U32(1)")),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("U32(1)"), "{err}");
+
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Symbol("alpha".to_string()), ScValInput::U32(1)),
+        (ScValInput::Symbol("alpha".to_string()), ScValInput::U32(2)),
+    ])]);
+    assert!(
+        matches!(&err, BuilderError::DuplicateMapKey { key } if key.contains("alpha")),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("alpha"), "{err}");
+
+    let addr = account_strkey(7);
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Address(addr.clone()), ScValInput::U32(1)),
+        (ScValInput::Address(addr.clone()), ScValInput::U32(2)),
+    ])]);
+    assert!(
+        matches!(&err, BuilderError::DuplicateMapKey { key } if key.contains(&addr)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains(&addr), "{err}");
 }
 
 #[test]

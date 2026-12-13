@@ -117,8 +117,8 @@ pub enum BuilderError {
 
     /// A `Map` argument has two entries with the same key. Soroban maps are
     /// keyed collections, so a repeated key is ambiguous.
-    #[error("duplicate key in map argument")]
-    DuplicateMapKey,
+    #[error("duplicate key in map argument: {key}")]
+    DuplicateMapKey { key: String },
 
     /// The transaction is structurally invalid, for example because it has
     /// no operations.
@@ -517,6 +517,28 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
     }
 }
 
+fn describe_scval_key(key: &ScVal) -> String {
+    match key {
+        ScVal::Bool(b) => format!("Bool({b})"),
+        ScVal::Void => "Void".to_string(),
+        ScVal::U32(v) => format!("U32({v})"),
+        ScVal::I32(v) => format!("I32({v})"),
+        ScVal::U64(v) => format!("U64({v})"),
+        ScVal::I64(v) => format!("I64({v})"),
+        ScVal::Timepoint(TimePoint(v)) => format!("Timepoint({v})"),
+        ScVal::Duration(Duration(v)) => format!("Duration({v})"),
+        ScVal::Symbol(s) => format!("Symbol({:?})", s.to_string()),
+        ScVal::String(s) => format!("String({:?})", s.to_string()),
+        ScVal::Address(ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(
+            Uint256(bytes),
+        )))) => format!("Address({})", StrkeyPublicKey(*bytes)),
+        ScVal::Address(ScAddress::Contract(ContractId(Hash(bytes)))) => {
+            format!("Address({})", StrkeyContract(*bytes))
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 fn to_scval(input: &ScValInput) -> Result<ScVal, BuilderError> {
     to_scval_nested(input, 0)
 }
@@ -555,8 +577,10 @@ fn to_scval_nested(input: &ScValInput, depth: usize) -> Result<ScVal, BuilderErr
                 });
             }
             converted.sort_by(|a, b| a.key.cmp(&b.key));
-            if converted.windows(2).any(|pair| pair[0].key == pair[1].key) {
-                return Err(BuilderError::DuplicateMapKey);
+            if let Some(pair) = converted.windows(2).find(|pair| pair[0].key == pair[1].key) {
+                return Err(BuilderError::DuplicateMapKey {
+                    key: describe_scval_key(&pair[0].key),
+                });
             }
             let map = VecM::try_from(converted)
                 .map_err(|e| BuilderError::InvalidArgument(e.to_string()))?;

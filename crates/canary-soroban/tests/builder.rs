@@ -790,3 +790,119 @@ fn cap87_ml_dsa_byte_arguments_encode_and_roundtrip_as_xdr() {
         );
     }
 }
+
+#[test]
+fn symbol_arguments_enforce_32_byte_limit_in_args_vec_and_map() {
+    use stellar_xdr::ScSymbol;
+
+    let max_symbol = "a".repeat(32);
+    let over_symbol = "a".repeat(33);
+
+    // 32-byte symbol is accepted directly, inside Vec, and as Map key/value.
+    let encoded = encode(vec![
+        ScValInput::Symbol(max_symbol.clone()),
+        ScValInput::Vec(vec![ScValInput::Symbol(max_symbol.clone())]),
+        ScValInput::Map(vec![(
+            ScValInput::Symbol(max_symbol.clone()),
+            ScValInput::Symbol(max_symbol.clone()),
+        )]),
+    ]);
+    let expected_sym = ScVal::Symbol(ScSymbol(max_symbol.as_str().try_into().unwrap()));
+    assert_eq!(encoded[0], expected_sym);
+    assert_eq!(
+        encoded[1],
+        ScVal::Vec(Some(ScVec(vec![expected_sym.clone()].try_into().unwrap())))
+    );
+    assert_eq!(
+        encoded[2],
+        ScVal::Map(Some(ScMap(
+            vec![ScMapEntry {
+                key: expected_sym.clone(),
+                val: expected_sym,
+            }]
+            .try_into()
+            .unwrap()
+        )))
+    );
+
+    // 33-byte symbol is rejected directly, inside Vec, and as Map key/value.
+    for input in [
+        ScValInput::Symbol(over_symbol.clone()),
+        ScValInput::Vec(vec![ScValInput::Symbol(over_symbol.clone())]),
+        ScValInput::Map(vec![(
+            ScValInput::Symbol(over_symbol.clone()),
+            ScValInput::U32(1),
+        )]),
+        ScValInput::Map(vec![(ScValInput::U32(1), ScValInput::Symbol(over_symbol))]),
+    ] {
+        let err = build_err(vec![input]);
+        assert!(matches!(err, BuilderError::InvalidArgument(_)), "{err:?}");
+    }
+}
+
+#[test]
+fn rejects_i256_and_u256_edge_literals_and_overflows() {
+    // Empty, sign-only, and prefix-only strings are rejected for both I256 and U256.
+    for bad in ["", "-", "+", "0x", "-0x", "+0x"] {
+        let i_err = build_err(vec![ScValInput::I256(bad.to_string())]);
+        assert!(
+            matches!(i_err, BuilderError::InvalidArgument(_)),
+            "I256({bad:?}) -> {i_err:?}"
+        );
+        let u_err = build_err(vec![ScValInput::U256(bad.to_string())]);
+        assert!(
+            matches!(u_err, BuilderError::InvalidArgument(_)),
+            "U256({bad:?}) -> {u_err:?}"
+        );
+    }
+
+    // "-0" is rejected for unsigned U256, and encodes as zero for signed I256.
+    let u_neg_zero = build_err(vec![ScValInput::U256("-0".to_string())]);
+    assert!(
+        matches!(u_neg_zero, BuilderError::InvalidArgument(_)),
+        "{u_neg_zero:?}"
+    );
+    let i_neg_zero = encode(vec![ScValInput::I256("-0".to_string())]);
+    assert_eq!(
+        i_neg_zero,
+        vec![ScVal::I256(Int256Parts {
+            hi_hi: 0,
+            hi_lo: 0,
+            lo_hi: 0,
+            lo_lo: 0,
+        })]
+    );
+
+    // I256::MAX + 1 (2^255) and I256::MIN - 1 (-2^255 - 1) in hex as well as decimal.
+    for overflow in [
+        format!("0x8{}", "0".repeat(63)),
+        format!("-0x8{}1", "0".repeat(62)),
+    ] {
+        let err = build_err(vec![ScValInput::I256(overflow.clone())]);
+        assert!(
+            matches!(err, BuilderError::IntegerOverflowError { bits: 256, .. }),
+            "I256({overflow:?}) -> {err:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_odd_length_hex_and_non_canonical_base64_bytes() {
+    for odd_hex in ["0x1", "0xabc", "0Xdeadbee"] {
+        let message = conversion_message(build_err(vec![ScValInput::Bytes(odd_hex.to_string())]));
+        assert!(
+            message.contains("odd number of digits"),
+            "{odd_hex:?}: {message}"
+        );
+    }
+
+    for non_canonical in ["AR==", "AAB=", "3q2+7x=="] {
+        let message = conversion_message(build_err(vec![ScValInput::Bytes(
+            non_canonical.to_string(),
+        )]));
+        assert!(
+            message.contains("non-zero trailing bits"),
+            "{non_canonical:?}: {message}"
+        );
+    }
+}

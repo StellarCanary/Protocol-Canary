@@ -734,3 +734,59 @@ fn a_deeply_nested_input_does_not_overflow_the_stack() {
     let err = build_err(vec![nested_vec(50)]);
     assert!(matches!(err, BuilderError::RecursionDepthExceeded { .. }));
 }
+
+#[test]
+fn cap87_ml_dsa_byte_arguments_encode_and_roundtrip_as_xdr() {
+    let cases = [
+        ("ml_dsa_44_verify", 1312usize, 2420usize, 0usize),
+        ("ml_dsa_65_verify", 1952usize, 3309usize, 21usize),
+        ("ml_dsa_87_verify", 2592usize, 4627usize, 255usize),
+    ];
+
+    for (fn_name, pk_len, sig_len, ctx_len) in cases {
+        let pk_hex = format!("0x{}", "11".repeat(pk_len));
+        let msg_hex = format!("0x{}", "22".repeat(52));
+        let sig_hex = format!("0x{}", "33".repeat(sig_len));
+        let ctx_hex = format!("0x{}", "ab".repeat(ctx_len));
+
+        let mut spec = spec_with(vec![
+            ScValInput::Bytes(pk_hex),
+            ScValInput::Bytes(msg_hex),
+            ScValInput::Bytes(sig_hex),
+            ScValInput::Bytes(ctx_hex),
+        ]);
+        spec.function_name = fn_name.to_string();
+
+        let base64 = build_invoke_transaction_envelope(&spec)
+            .unwrap_or_else(|e| panic!("{fn_name} should build: {e}"));
+        let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+            .expect("the built envelope must decode as valid XDR");
+        let TransactionEnvelope::Tx(envelope) = envelope else {
+            panic!("expected a transaction envelope");
+        };
+        let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+            panic!("expected InvokeHostFunction");
+        };
+        let HostFunction::InvokeContract(invoke_args) = &invoke.host_function else {
+            panic!("expected InvokeContract");
+        };
+        assert_eq!(invoke_args.function_name.to_string(), fn_name);
+        assert_eq!(invoke_args.args.len(), 4);
+        assert_eq!(
+            invoke_args.args[0],
+            ScVal::Bytes(ScBytes(vec![0x11u8; pk_len].try_into().unwrap()))
+        );
+        assert_eq!(
+            invoke_args.args[1],
+            ScVal::Bytes(ScBytes(vec![0x22u8; 52].try_into().unwrap()))
+        );
+        assert_eq!(
+            invoke_args.args[2],
+            ScVal::Bytes(ScBytes(vec![0x33u8; sig_len].try_into().unwrap()))
+        );
+        assert_eq!(
+            invoke_args.args[3],
+            ScVal::Bytes(ScBytes(vec![0xabu8; ctx_len].try_into().unwrap()))
+        );
+    }
+}

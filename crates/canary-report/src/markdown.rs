@@ -14,6 +14,8 @@ fn surface_cell(results: &[&canary_core::CompatibilityResult]) -> &'static str {
         "❌ Fail"
     } else if results.iter().any(|r| r.status == Status::Warning) {
         "⚠️ Warning"
+    } else if results.iter().all(|r| r.status == Status::Skipped) {
+        "⏭️ Skipped"
     } else {
         "✅ Pass"
     }
@@ -441,6 +443,26 @@ mod tests {
         assert!(text.contains("| Soroban | ✅ Pass |"));
         assert!(text.contains("**Result: PASS**"));
         assert!(!text.contains("### Failures"));
+    }
+
+    #[test]
+    fn distinguishes_all_skipped_surfaces_from_completed_checks() {
+        let input = base_input(
+            vec![
+                result("xdr-skip-a", Surface::Xdr, Status::Skipped),
+                result("xdr-skip-b", Surface::Xdr, Status::Skipped),
+                result("rpc-skip", Surface::Rpc, Status::Skipped),
+                result("rpc-pass", Surface::Rpc, Status::Pass),
+                result("soroban-skip", Surface::Soroban, Status::Skipped),
+                result("soroban-fail", Surface::Soroban, Status::Fail),
+            ],
+            PolicyDecision::Fail,
+        );
+
+        let text = MarkdownReporter::render(&input);
+        assert!(text.contains("| XDR | ⏭️ Skipped |"), "{text}");
+        assert!(text.contains("| RPC | ✅ Pass |"), "{text}");
+        assert!(text.contains("| Soroban | ❌ Fail |"), "{text}");
     }
 
     #[test]

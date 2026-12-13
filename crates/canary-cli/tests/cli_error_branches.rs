@@ -539,6 +539,30 @@ fn check_rejects_a_zero_live_cache_ttl() {
 }
 
 #[test]
+fn check_rejects_an_empty_network_passphrase() {
+    let project = TempProject::new("cli-err-empty-passphrase");
+    let output = run(&project, "check", &["--network-passphrase", ""]);
+    assert_usage_error(&output, "check", &["the passphrase cannot be empty"]);
+}
+
+#[test]
+fn check_clamps_zero_max_concurrency_to_one() {
+    let project = TempProject::new("cli-err-zero-max-concurrency");
+    project.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 28\n\n[tests]\nxdr = true\nrpc = false\nsoroban = false\n",
+    );
+    project.write("fixtures/present.toml", &xdr_fixture("present"));
+    let output = run(&project, "check", &["--max-concurrency", "0"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "check --max-concurrency 0 should clamp to 1 and succeed\nstderr:\n{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn check_rejects_an_unknown_surface() {
     let project = TempProject::new("cli-err-surface");
     let output = run(&project, "check", &["--surface", "horizon"]);

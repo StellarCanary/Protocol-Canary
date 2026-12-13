@@ -1,0 +1,15 @@
+[package]
+name = "canary-cap87-env-tests"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91.0"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+ml-dsa = { version = "=0.1.1", default-features = false, features = ["alloc"] }
+soroban-sdk = { version = "=30.0.0", features = ["testutils"] }

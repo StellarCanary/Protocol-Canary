@@ -528,3 +528,64 @@ fn fixtures_format_json_with_missing_directory_reports_empty_inventory() {
     assert_eq!(document["fixtures"], serde_json::json!([]));
     assert_eq!(document["otherProtocols"], serde_json::json!({}));
 }
+
+#[test]
+fn fixtures_format_json_filters_by_surface_and_category() {
+    let dir = TempProject::new("fixtures-json-surface-category-filter");
+    dir.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 28\n\n[tests]\nxdr = true\nrpc = true\nsoroban = true\n",
+    );
+    dir.write(
+        "fixtures/xdr/ledger.toml",
+        &format!(
+            "id = \"p28-xdr-ledger\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"ledger\"\ndescription = \"ledger value fixture\"\ntype = \"StellarValue\"\nkind = \"decode-success\"\nvalue_base64 = \"{VALID_STELLAR_VALUE_BASE64}\"\n"
+        ),
+    );
+    dir.write(
+        "fixtures/xdr/auth.toml",
+        &format!(
+            "id = \"p28-xdr-auth\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"auth\"\ndescription = \"auth value fixture\"\ntype = \"StellarValue\"\nkind = \"decode-success\"\nvalue_base64 = \"{VALID_STELLAR_VALUE_BASE64}\"\n"
+        ),
+    );
+    dir.write(
+        "fixtures/rpc/auth.toml",
+        "id = \"p28-rpc-auth\"\nprotocol = 28\nsurface = \"rpc\"\ncategory = \"auth\"\ndescription = \"rpc auth fixture\"\nmethod = \"get-auth\"\n",
+    );
+    dir.write(
+        "fixtures/soroban/token.toml",
+        "id = \"p28-soroban-token\"\nprotocol = 28\nsurface = \"soroban\"\ncategory = \"token\"\ndescription = \"soroban token fixture\"\nfunction = \"balance\"\n",
+    );
+
+    let output = run_in(
+        &dir.path,
+        &[
+            "fixtures",
+            "--format",
+            "json",
+            "--surface",
+            "xdr",
+            "--category",
+            "auth",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        support::stderr(&output)
+    );
+    assert!(support::stderr(&output).is_empty());
+
+    let document: Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
+    assert_conforms_to_fixtures_schema(&document);
+    assert_eq!(document["counts"]["total"], 1);
+    assert_eq!(document["counts"]["xdr"], 1);
+    assert_eq!(document["counts"]["rpc"], 0);
+    assert_eq!(document["counts"]["soroban"], 0);
+
+    let fixtures = document["fixtures"].as_array().expect("fixtures array");
+    assert_eq!(fixtures.len(), 1);
+    assert_eq!(fixtures[0]["id"], "p28-xdr-auth");
+    assert_eq!(fixtures[0]["surface"], "xdr");
+    assert_eq!(fixtures[0]["category"], "auth");
+}

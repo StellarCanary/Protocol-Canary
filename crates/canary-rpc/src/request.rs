@@ -28,7 +28,7 @@ enum ParamKind {
     Base64Array,
     /// 64 lowercase hex characters.
     Hash,
-    /// Non-negative ledger sequence.
+    /// Positive ledger sequence (1..=MAX_LEDGER).
     Ledger,
     /// Table of `cursor` (string) and `limit` (integer).
     Pagination,
@@ -155,6 +155,16 @@ pub fn validate_request(
             None => {}
         }
     }
+    if let (Some(start), Some(end)) = (
+        out.get("startLedger").and_then(Value::as_i64),
+        out.get("endLedger").and_then(Value::as_i64),
+    ) {
+        if end < start {
+            return Err(format!(
+                "[request] endLedger ({end}) must be greater than or equal to startLedger ({start})"
+            ));
+        }
+    }
     Ok(Some(out))
 }
 
@@ -243,8 +253,8 @@ fn check(param: &Param, value: &toml::Value) -> Result<Value, String> {
 
 fn ledger(value: &toml::Value) -> Result<i64, String> {
     let n = value.as_integer().ok_or("must be an integer")?;
-    if !(0..=MAX_LEDGER).contains(&n) {
-        return Err(format!("{n} is not a ledger sequence (0..={MAX_LEDGER})"));
+    if !(1..=MAX_LEDGER).contains(&n) {
+        return Err(format!("{n} is not a ledger sequence (1..={MAX_LEDGER})"));
     }
     Ok(n)
 }
@@ -398,12 +408,25 @@ mod tests {
     }
 
     #[test]
-    fn ledgers_are_non_negative_integers() {
-        assert!(run("get-ledgers", "startLedger = 0").is_ok());
+    fn ledgers_are_positive_integers() {
+        for method in ["get-ledgers", "get-transactions", "get-events"] {
+            assert!(run(method, "startLedger = 1").is_ok());
+            assert!(run(method, "startLedger = 0").is_err());
+        }
+        assert!(run("get-events", "endLedger = 0").is_err());
+        assert!(run("get-ledgers", "startLedger = 4294967295").is_ok());
         assert!(run("get-ledgers", "startLedger = -1").is_err());
         assert!(run("get-ledgers", "startLedger = 1.5").is_err());
         assert!(run("get-ledgers", "startLedger = \"5\"").is_err());
         assert!(run("get-ledgers", "startLedger = 4294967296").is_err());
+    }
+
+    #[test]
+    fn inverted_ledger_range_is_rejected() {
+        let err = run("get-events", "startLedger = 10\nendLedger = 5").unwrap_err();
+        assert!(err.contains("endLedger"), "{err}");
+        assert!(run("get-events", "startLedger = 10\nendLedger = 10").is_ok());
+        assert!(run("get-events", "startLedger = 10\nendLedger = 20").is_ok());
     }
 
     #[test]

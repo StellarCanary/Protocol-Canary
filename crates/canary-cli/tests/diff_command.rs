@@ -246,3 +246,26 @@ fn a_diff_of_the_same_reports_is_repeatable() {
     let second = project.diff("current.json", "baseline.json");
     assert_eq!(stdout(&first), stdout(&second));
 }
+
+#[test]
+fn oversized_report_file_exits_two_with_too_large_diagnostic() {
+    let project = DiffProject::new("diff-too-large");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    let oversized_path = project.dir.path.join("current.json");
+    // 10 MiB + 1 byte, matching canary_report::diff::MAX_REPORT_BYTES + 1.
+    let oversized = vec![b' '; 10 * 1024 * 1024 + 1];
+    std::fs::write(&oversized_path, oversized).expect("write oversized report");
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("current report") && message.contains("10485760-byte limit"),
+        "error must report TooLarge diagnostic, got: {message}"
+    );
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}

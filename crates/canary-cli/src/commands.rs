@@ -1389,18 +1389,48 @@ pub fn run_diff(args: DiffArgs) -> ExitCode {
     }
 }
 
-fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
-    let read = |path: &Path| -> Result<String, DiffCommandError> {
-        std::fs::read_to_string(path).map_err(|e| {
-            DiffCommandError::new(
-                ExitCode::ConfigurationError,
-                format!("failed to read report file {}: {e}", path.display()),
-            )
-        })
+fn read_diff_report(path: &Path, side: diff::Side) -> Result<String, DiffCommandError> {
+    use std::io::Read;
+
+    let read_err = |e: &dyn std::fmt::Display| -> DiffCommandError {
+        DiffCommandError::new(
+            ExitCode::ConfigurationError,
+            format!("failed to read report file {}: {e}", path.display()),
+        )
     };
 
-    let current = read(&args.current_report)?;
-    let baseline = read(&args.baseline_report)?;
+    let file = std::fs::File::open(path).map_err(|e| read_err(&e))?;
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > diff::MAX_REPORT_BYTES as u64 {
+            let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+            return Err(DiffCommandError::new(
+                ExitCode::ConfigurationError,
+                diff::Ineligible::TooLarge { side, size }.to_string(),
+            ));
+        }
+    }
+
+    let mut buf = Vec::new();
+    file.take(diff::MAX_REPORT_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| read_err(&e))?;
+    if buf.len() > diff::MAX_REPORT_BYTES {
+        return Err(DiffCommandError::new(
+            ExitCode::ConfigurationError,
+            diff::Ineligible::TooLarge {
+                side,
+                size: buf.len(),
+            }
+            .to_string(),
+        ));
+    }
+
+    String::from_utf8(buf).map_err(|e| read_err(&e))
+}
+
+fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
+    let current = read_diff_report(&args.current_report, diff::Side::Current)?;
+    let baseline = read_diff_report(&args.baseline_report, diff::Side::Baseline)?;
 
     // Eligibility (a supported schemaVersion on both sides, the same
     // targetProtocol, no duplicate identities) is checked here and

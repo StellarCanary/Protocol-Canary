@@ -13,6 +13,9 @@ server, then choose a report file.
   `connect-src 'none'` in a Content-Security-Policy meta tag, so a request is
   blocked even if a bug tried to make one.
 - Report text is inserted with `textContent` only.
+- The summary shows the Git branch and commit (marked `(dirty)` when the
+  report says so) and the tool's build commit, each only when the report
+  carries it.
 - Nothing is persisted except the theme preference, in `localStorage` under the
   `stellar-canary-viewer:` prefix.
 - Files over 10 MiB are refused before they are read.

@@ -541,6 +541,23 @@
     if (el("fixture-detail").open) el("fixture-detail").close();
   }
 
+  /* Where the report came from: the Git checkout it ran in and the commit
+   * the tool was built from. Neither block is validated, so a row appears
+   * only for a non-empty string. */
+  function buildContextFacts(list, report) {
+    var git = report.git || {};
+    var run = report.run || {};
+    if (typeof git.branch === "string" && git.branch !== "") {
+      fact(list, "Git branch", git.branch);
+    }
+    if (typeof git.commit === "string" && git.commit !== "") {
+      fact(list, "Git commit", git.commit + (git.isDirty === true ? " (dirty)" : ""));
+    }
+    if (typeof run.toolBuildCommit === "string" && run.toolBuildCommit !== "") {
+      fact(list, "Build commit", run.toolBuildCommit);
+    }
+  }
+
   function showReport(report) {
     var counts = V.deriveCounts(report);
     var warnings = [];
@@ -571,6 +588,7 @@
         (typeof network.observedProtocol === "number" ? ", observed protocol " + network.observedProtocol : ""));
     }
     fact(list, "Tool version", report.toolVersion);
+    buildContextFacts(list, report);
     fact(list, "Executed", String(counts.total));
     fact(list, "Passed", String(counts.passed));
     fact(list, "Warnings", String(counts.warnings));

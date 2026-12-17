@@ -62,7 +62,10 @@ fixture button carries an `aria-label` naming its surface and identity, and
 the dialog's copy controls do too, so nothing is labelled by the single
 word "Copy". The search results area is an `aria-live="polite"` region
 announcing the filtered counts and the empty state, and the copy result is
-announced through a `role="status"` region. Focus is drawn as a 3px ring in
+announced through a `role="status"` region. The file inputs are native, so
+Enter and Space open the file chooser, and the optional inventory and each
+comparison side have a Clear button that unloads the file and announces it
+through a polite live region. Focus is drawn as a 3px ring in
 both themes, and every colour pair is verified against WCAG AA by the test
 suite (text at 4.5:1, borders and focus at 3:1).
 

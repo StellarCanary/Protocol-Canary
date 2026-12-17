@@ -128,6 +128,7 @@ a:focus-visible,
 
 .drop[data-active="true"] { border-color: var(--accent); }
 .drop label { display: block; margin-bottom: 0.5rem; }
+.drop button { margin-left: 0.5rem; }
 
 #result { margin-top: 1.5rem; border-left: 6px solid var(--border); padding-left: 1rem; }
 #result[data-state="pass"] { border-color: var(--pass); }

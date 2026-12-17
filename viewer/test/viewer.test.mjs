@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { createStubDom, loadReport, flush } from "./stub-dom.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const viewerDir = path.join(here, "..");
@@ -828,4 +829,203 @@ test("the comparison markup exists, is wired, and every element app.js reference
 
   // The comparison table renders per-check rows, not innerHTML messages.
   assert.match(read("style.css"), /#compare-result\[data-verdict="regression"\]/);
+});
+
+// ---------------------------------------------------------------------------
+// Schema warning placement (issue #950)
+// ---------------------------------------------------------------------------
+
+test("the schema version warning banner sits outside #result and is an alert", () => {
+  const html = read("index.html");
+  const resultStart = html.indexOf('<section id="result"');
+  const resultEnd = html.indexOf("</section>", resultStart);
+  const banner = html.indexOf('id="schema-version-warning"');
+  assert.ok(resultStart > -1, "#result section exists");
+  assert.ok(resultEnd > resultStart, "#result section closes");
+  assert.ok(banner > -1, "#schema-version-warning exists");
+  assert.ok(
+    banner < resultStart || banner > resultEnd,
+    "#schema-version-warning must not be nested inside #result",
+  );
+  assert.match(html, /id="schema-version-warning"[^>]*role="alert"/);
+});
+
+// ---------------------------------------------------------------------------
+// Status filter controls (issue #951)
+// ---------------------------------------------------------------------------
+
+test("accessible status filter controls cover every supported status", () => {
+  const html = read("index.html");
+  assert.match(
+    html,
+    /id="status-filters"[^>]*role="group"[^>]*aria-label="Filter findings by status"/,
+  );
+  for (const key of ["all", "pass", "warning", "fail", "error"]) {
+    assert.match(
+      html,
+      new RegExp(`<button id="status-${key}" type="button" aria-pressed="${key === "all"}" data-status="${key}">`),
+      "missing status filter button for " + key,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Client-side exports (issue #952)
+// ---------------------------------------------------------------------------
+
+test("CSV cells neutralize formula triggers and quote delimiters", () => {
+  assert.equal(V.csvCell("=1+1"), "'=1+1");
+  assert.equal(V.csvCell("+2"), "'+2");
+  assert.equal(V.csvCell("-3"), "'-3");
+  assert.equal(V.csvCell("@cmd"), "'@cmd");
+  assert.equal(V.csvCell("plain"), "plain");
+  assert.equal(V.csvCell("a,b"), '"a,b"');
+  assert.equal(V.csvCell('say "hi"'), '"say ""hi"""');
+  assert.equal(V.csvCell("line\nbreak"), '"line\nbreak"');
+  assert.equal(V.csvCell('=A1,"x"'), '"\'=A1,""x"""');
+});
+
+test("findings export builders emit filtered JSON and formula-safe CSV", () => {
+  const data = report({
+    status: "fail",
+    results: [
+      result({
+        surface: "rpc",
+        testId: "rpc-fail",
+        fixtureId: "f1",
+        status: "fail",
+        summary: '=HYPERLINK("https://tracker.example","x")',
+        durationMs: 5,
+        details: 'bad, "quoted"\nline',
+      }),
+      result({ surface: "xdr", testId: "xdr-ok", fixtureId: "f2", status: "pass", summary: "ok", durationMs: 1 }),
+    ],
+  });
+  const filters = { surface: "rpc", status: "fail", query: "hyper" };
+  const selected = [data.results[0]];
+
+  const json = JSON.parse(V.exportFindingsJson(data, filters, selected));
+  assert.equal(json.exportVersion, 1);
+  assert.equal(json.kind, "findings");
+  assert.deepEqual(json.report, { toolVersion: "0.2.0", targetProtocol: 28, status: "fail" });
+  assert.deepEqual(json.filters, filters);
+  assert.equal(json.results.length, 1);
+  assert.equal(json.results[0].id, "f1");
+  assert.equal(json.results[0].details, 'bad, "quoted"\nline');
+
+  const csv = V.exportFindingsCsv(selected);
+  assert.ok(csv.startsWith("surface,id,testId,status,summary,durationMs,details\r\n"));
+  assert.ok(
+    csv.includes(
+      'rpc,f1,rpc-fail,fail,"\'=HYPERLINK(""https://tracker.example"",""x"")",5,"bad, ""quoted""\nline"',
+    ),
+    csv,
+  );
+});
+
+test("comparison diff export builders emit JSON and formula-safe CSV", () => {
+  const comparison = compared(
+    [{ testId: "=evil", surface: "rpc", fixtureId: "=evil", status: "pass" }],
+    [{ testId: "=evil", surface: "rpc", fixtureId: "=evil", status: "fail" }],
+  );
+
+  const json = JSON.parse(V.exportDiffJson(comparison));
+  assert.equal(json.exportVersion, 1);
+  assert.equal(json.kind, "comparison-diff");
+  assert.equal(json.diffVersion, 1);
+  assert.equal(json.verdict, "regression");
+  assert.equal(json.entries.length, 1);
+  assert.equal(json.entries[0].surface, "rpc");
+  assert.equal(json.entries[0].id, "=evil");
+  assert.equal(json.entries[0].classification, "regressed");
+
+  const csv = V.exportDiffCsv(comparison);
+  assert.ok(csv.startsWith("surface,id,baseline,current,classification,regression,sourceChanged\r\n"));
+  assert.ok(csv.includes("rpc,'=evil,pass,fail,regressed,true,"), csv);
+});
+
+function pickFile(stub, inputId, text) {
+  const handle = { size: text.length, text: () => Promise.resolve(text) };
+  stub.byId(inputId).files = [handle];
+  stub.byId(inputId).dispatch("change", {});
+}
+
+test("export buttons download the currently filtered findings as JSON and CSV", async () => {
+  const stub = createStubDom();
+  stub.runApp();
+  const data = report({
+    status: "fail",
+    results: [
+      result({ surface: "rpc", testId: "rpc-fail", fixtureId: "f1", status: "fail", summary: "boom", durationMs: 3 }),
+      result({ surface: "rpc", testId: "rpc-pass", fixtureId: "f2", status: "pass", summary: "ok", durationMs: 1 }),
+      result({ surface: "xdr", testId: "xdr-fail", fixtureId: "f3", status: "fail", summary: "boom", durationMs: 2 }),
+    ],
+  });
+  await loadReport(stub, JSON.stringify(data));
+
+  stub.byId("tab-rpc").dispatch("click", {});
+  stub.byId("status-fail").dispatch("click", {});
+  stub.byId("search").value = "boom";
+  stub.byId("search").dispatch("input", {});
+  assert.equal(
+    stub.byId("search-status").textContent,
+    '1 of 3 results match "boom" with status fail.',
+  );
+
+  stub.byId("export-findings-json").dispatch("click", {});
+  assert.equal(stub.downloads.length, 1);
+  assert.equal(stub.downloads[0].filename, "canary-findings.json");
+  assert.equal(stub.downloads[0].href, "blob:canary-viewer/1");
+  assert.equal(stub.downloads[0].blob.type, "application/json");
+  const json = JSON.parse(await stub.downloads[0].blob.text());
+  assert.equal(json.kind, "findings");
+  assert.deepEqual(json.filters, { surface: "rpc", status: "fail", query: "boom" });
+  assert.equal(json.results.length, 1);
+  assert.equal(json.results[0].id, "f1");
+  assert.equal(stub.byId("export-status").textContent, "Exported 1 filtered findings as JSON.");
+  assert.deepEqual(stub.revokedURLs, ["blob:canary-viewer/1"]);
+
+  stub.byId("export-findings-csv").dispatch("click", {});
+  assert.equal(stub.downloads.length, 2);
+  assert.equal(stub.downloads[1].filename, "canary-findings.csv");
+  const csv = await stub.downloads[1].blob.text();
+  assert.match(csv, /^surface,id,testId,status,summary,durationMs,details\r\n/);
+  assert.ok(csv.includes("rpc,f1,rpc-fail,fail,boom,3,"), csv);
+  assert.equal(stub.byId("export-status").textContent, "Exported 1 filtered findings as CSV.");
+});
+
+test("comparison export buttons download the diff as JSON and CSV", async () => {
+  const stub = createStubDom();
+  stub.runApp();
+  const baseline = report({
+    status: "pass",
+    results: [result({ surface: "rpc", testId: "rpc-a", fixtureId: "rpc-a", status: "pass" })],
+  });
+  const current = report({
+    status: "fail",
+    results: [result({ surface: "rpc", testId: "rpc-a", fixtureId: "rpc-a", status: "fail" })],
+  });
+  pickFile(stub, "baseline-file", JSON.stringify(baseline));
+  pickFile(stub, "current-file", JSON.stringify(current));
+  await flush();
+
+  assert.equal(stub.byId("compare-result").hidden, false);
+  assert.equal(stub.byId("compare-export").hidden, false);
+
+  stub.byId("export-diff-json").dispatch("click", {});
+  assert.equal(stub.downloads.length, 1);
+  assert.equal(stub.downloads[0].filename, "canary-comparison-diff.json");
+  const json = JSON.parse(await stub.downloads[0].blob.text());
+  assert.equal(json.kind, "comparison-diff");
+  assert.equal(json.verdict, "regression");
+  assert.equal(json.entries[0].classification, "regressed");
+  assert.equal(stub.byId("compare-export-status").textContent, "Exported the comparison diff as JSON.");
+
+  stub.byId("export-diff-csv").dispatch("click", {});
+  assert.equal(stub.downloads.length, 2);
+  assert.equal(stub.downloads[1].filename, "canary-comparison-diff.csv");
+  const csv = await stub.downloads[1].blob.text();
+  assert.match(csv, /^surface,id,baseline,current,classification,regression,sourceChanged\r\n/);
+  assert.ok(csv.includes("rpc,rpc-a,pass,fail,regressed,true,"), csv);
+  assert.equal(stub.byId("compare-export-status").textContent, "Exported the comparison diff as CSV.");
 });

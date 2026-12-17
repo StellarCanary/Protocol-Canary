@@ -799,7 +799,7 @@ pub struct CompletionsArgs {
 /// Arguments for the `stellar-canary fixture-pack` subcommand.
 ///
 /// `fixture-pack` provides offline operations on fixture packs: verify
-/// checks a pack directory or archive against its registry manifest.
+/// checks an unpacked pack directory against its registry manifest.
 #[derive(Debug, Subcommand)]
 pub enum FixturePackArgs {
     /// Verify a fixture pack directory against its registry-v1.json manifest.
@@ -811,7 +811,7 @@ pub enum FixturePackArgs {
 /// Arguments for `stellar-canary fixture-pack verify`.
 #[derive(Debug, Parser)]
 pub struct FixturePackVerifyArgs {
-    /// Path to a fixture pack directory or archive to verify.
+    /// Path to an unpacked fixture pack directory to verify. Archives are not supported (exit code 2).
     pub path: PathBuf,
 
     /// Path to the registry-v1.json manifest. If omitted, looks for

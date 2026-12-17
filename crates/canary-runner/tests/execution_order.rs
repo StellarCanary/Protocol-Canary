@@ -326,6 +326,90 @@ async fn max_concurrency_one_serializes_and_does_not_deadlock() {
 }
 
 #[tokio::test]
+async fn max_concurrency_zero_is_clamped_to_one_and_does_not_run_unbounded() {
+    // `buffer_unordered(0)` would mean "no limit", so `execute` clamps the
+    // configured value to at least 1. Four 200ms checks therefore cannot
+    // overlap, exactly as with `max_concurrency = 1`.
+    let server = MockServer::start().await;
+    let fixtures: Vec<SorobanFixture> = (0..4)
+        .map(|i| soroban_fixture(&format!("p28-soroban-zero-{i}"), i + 1))
+        .collect();
+    for fixture in &fixtures {
+        mount_simulation(&server, fixture, Some(Duration::from_millis(200))).await;
+    }
+
+    let mut plan = CompatibilityPlan::default();
+    plan.soroban.extend(fixtures);
+
+    let context = context(0);
+    assert_eq!(context.options.max_concurrency, 0);
+    let started = Instant::now();
+    let results = execute(&plan, &context, &server.uri()).await;
+    let elapsed = started.elapsed();
+    let _ = context.cache.clear();
+
+    let ids: Vec<&str> = results
+        .iter()
+        .map(|result| result.test_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "p28-soroban-zero-0",
+            "p28-soroban-zero-1",
+            "p28-soroban-zero-2",
+            "p28-soroban-zero-3",
+        ],
+        "concurrency 0 still returns every result in planned order"
+    );
+    assert!(
+        results.iter().all(|result| result.status == Status::Pass),
+        "concurrency 0 completes without error: {results:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(700),
+        "max_concurrency = 0 must be clamped to 1 (not unbounded); four 200ms checks took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn max_concurrency_zero_with_rpc_fixtures_completes_in_planned_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_string_contains("getNetwork"))
+        .respond_with(network_response())
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_string_contains("getLatestLedger"))
+        .respond_with(ledger_response())
+        .mount(&server)
+        .await;
+
+    let mut plan = CompatibilityPlan::default();
+    plan.rpc
+        .push(rpc_fixture("p28-rpc-zero-1", "get-network", "passphrase"));
+    plan.rpc.push(rpc_fixture(
+        "p28-rpc-zero-2",
+        "get-latest-ledger",
+        "sequence",
+    ));
+
+    let context = context(0);
+    let results = execute(&plan, &context, &server.uri()).await;
+    let _ = context.cache.clear();
+
+    let ids: Vec<&str> = results
+        .iter()
+        .map(|result| result.test_id.as_str())
+        .collect();
+    assert_eq!(ids, ["p28-rpc-zero-1", "p28-rpc-zero-2"]);
+    assert!(results.iter().all(|result| result.status == Status::Pass));
+}
+
+#[tokio::test]
 async fn a_higher_max_concurrency_runs_checks_in_parallel_and_bounds_them() {
     let server = MockServer::start().await;
     let make_fixtures = || -> Vec<SorobanFixture> {

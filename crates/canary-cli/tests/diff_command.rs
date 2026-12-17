@@ -246,3 +246,66 @@ fn a_diff_of_the_same_reports_is_repeatable() {
     let second = project.diff("current.json", "baseline.json");
     assert_eq!(stdout(&first), stdout(&second));
 }
+
+/// Writes a file of `len` ASCII spaces: whitespace is valid UTF-8, so only
+/// the size check can refuse it before JSON parsing is attempted.
+fn write_blank_file(project: &DiffProject, name: &str, len: usize) {
+    project.dir.write(name, &" ".repeat(len));
+}
+
+const MAX_REPORT_BYTES: usize = 10 * 1024 * 1024;
+
+#[test]
+fn an_oversized_current_report_exits_two_with_a_too_large_diagnostic() {
+    let project = DiffProject::new("diff-too-large-current");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    write_blank_file(&project, "current.json", MAX_REPORT_BYTES + 1);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("the current report is")
+            && message.contains(&format!("over the {MAX_REPORT_BYTES}-byte limit")),
+        "error must be the TooLarge diagnostic for the current report, got: {message}"
+    );
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn an_oversized_baseline_report_exits_two_with_a_too_large_diagnostic() {
+    let project = DiffProject::new("diff-too-large-baseline");
+    write_blank_file(&project, "baseline.json", MAX_REPORT_BYTES + 1);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("the baseline report is")
+            && message.contains(&format!("over the {MAX_REPORT_BYTES}-byte limit")),
+        "error must be the TooLarge diagnostic for the baseline report, got: {message}"
+    );
+    assert!(stdout(&output).trim().is_empty());
+}
+
+#[test]
+fn a_report_of_exactly_the_size_limit_is_read_and_judged_on_its_content() {
+    // At the limit the file is still read; it is then refused for what it
+    // contains (blank text is not a report), not for its size.
+    let project = DiffProject::new("diff-at-limit");
+    write_blank_file(&project, "current.json", MAX_REPORT_BYTES);
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("not a valid report") && !message.contains("byte limit"),
+        "a report at the limit must not be reported as too large, got: {message}"
+    );
+}

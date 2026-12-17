@@ -396,4 +396,155 @@ mod tests {
         let result: Result<ProjectTypeSetting, _> = serde_json::from_str("\"not-a-type\"");
         assert!(result.is_err());
     }
+
+    fn digest(hex: &str) -> String {
+        format!("sha256:{hex}")
+    }
+
+    fn valid_lock() -> LockFile {
+        LockFile {
+            lock_version: SUPPORTED_LOCK_VERSION,
+            tool: Some(LockTool {
+                version: "0.3.0".to_string(),
+            }),
+            fixtures: LockFixtures {
+                protocol: 28,
+                pack_digest: digest(&"0123456789abcdef".repeat(4)),
+                registry_version: SUPPORTED_REGISTRY_VERSION,
+                source: Some(LockSource::Release),
+                revision: Some("v1.0.0".to_string()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_valid_lock_file_passes_with_and_without_its_optional_fields() {
+        let full = valid_lock();
+        assert_eq!(full.validate(), Ok(()));
+
+        let mut minimal = full;
+        minimal.tool = None;
+        minimal.fixtures.source = None;
+        minimal.fixtures.revision = None;
+        minimal.fixtures.protocol = 0;
+        assert_eq!(minimal.validate(), Ok(()));
+    }
+
+    #[test]
+    fn unsupported_lock_versions_are_rejected() {
+        for version in [0, SUPPORTED_LOCK_VERSION + 1, u32::MAX] {
+            let mut lock = valid_lock();
+            lock.lock_version = version;
+            let message = lock.validate().unwrap_err();
+            assert!(
+                message.starts_with(&format!("lockVersion {version} is not supported")),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_registry_versions_are_rejected() {
+        for version in [SUPPORTED_REGISTRY_VERSION + 1, u32::MAX] {
+            let mut lock = valid_lock();
+            lock.fixtures.registry_version = version;
+            let message = lock.validate().unwrap_err();
+            assert!(
+                message.starts_with(&format!(
+                    "fixtures.registryVersion {version} is not supported"
+                )),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_pack_digest_or_tool_version_is_named_in_the_error() {
+        let mut lock = valid_lock();
+        lock.fixtures.pack_digest = digest(&"A".repeat(64));
+        let message = lock.validate().unwrap_err();
+        assert!(message.starts_with("fixtures.packDigest"), "{message}");
+
+        let mut lock = valid_lock();
+        lock.tool = Some(LockTool {
+            version: "v0.3.0".to_string(),
+        });
+        let message = lock.validate().unwrap_err();
+        assert!(
+            message.starts_with("tool.version \"v0.3.0\" is invalid"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn validate_reports_the_first_violation_only() {
+        let mut lock = valid_lock();
+        lock.lock_version = SUPPORTED_LOCK_VERSION + 1;
+        lock.fixtures.pack_digest = String::new();
+        lock.fixtures.registry_version = SUPPORTED_REGISTRY_VERSION + 1;
+        assert!(lock.validate().unwrap_err().starts_with("lockVersion"));
+
+        lock.lock_version = SUPPORTED_LOCK_VERSION;
+        assert!(lock
+            .validate()
+            .unwrap_err()
+            .starts_with("fixtures.packDigest"));
+    }
+
+    #[test]
+    fn pack_digests_need_the_prefix_and_64_lowercase_hex_digits() {
+        for valid in ["0".repeat(64), "f".repeat(64), "0123456789abcdef".repeat(4)] {
+            assert!(is_pack_digest(&digest(&valid)), "{valid}");
+        }
+        for invalid in [
+            String::new(),
+            digest(""),
+            "a".repeat(64),
+            digest(&"a".repeat(63)),
+            digest(&"a".repeat(65)),
+            digest(&"A".repeat(64)),
+            digest(&format!("{}F", "a".repeat(63))),
+            digest(&format!("{}g", "a".repeat(63))),
+            // 64 bytes, but not 64 hex digits.
+            digest(&format!("{}\u{e9}", "a".repeat(62))),
+            format!("SHA256:{}", "a".repeat(64)),
+            format!("sha512:{}", "a".repeat(64)),
+            format!(" sha256:{}", "a".repeat(64)),
+            format!("sha256:{}\n", "a".repeat(64)),
+        ] {
+            assert!(!is_pack_digest(&invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn release_versions_are_three_plain_decimal_numbers() {
+        for valid in ["0.0.0", "0.3.0", "1.0.0", "10.20.30", "1.91.0"] {
+            assert!(is_release_version(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "1",
+            "1.0",
+            "1.0.0.0",
+            "1..0",
+            ".1.0",
+            "1.0.",
+            "01.0.0",
+            "1.00.0",
+            "1.0.01",
+            "v1.0.0",
+            "V1.0.0",
+            "1.0.0-rc.1",
+            "1.0.0+build",
+            "+1.0.0",
+            "-1.0.0",
+            "1.0.x",
+            " 1.0.0",
+            "1.0.0 ",
+            "1.0.0\n",
+            "\u{661}.0.0",
+        ] {
+            assert!(!is_release_version(invalid), "{invalid:?}");
+        }
+    }
 }

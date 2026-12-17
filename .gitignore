@@ -5,3 +5,7 @@
 /docs-site/book/
 # Staged by .github/workflows/docs.yml from /viewer (not committed)
 /docs-site/src/viewer/
+
+# Python bytecode
+__pycache__/
+*.pyc

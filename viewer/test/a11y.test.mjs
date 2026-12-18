@@ -823,3 +823,117 @@ test("every colour pair satisfies WCAG AA in light and dark themes", () => {
     );
   }
 });
+
+/* --- file pickers: keyboard activation and clearing --- */
+
+/* Pick `text` on one input; `read` stands in for a slow File.text(). */
+async function pickFile(stub, inputId, text, read = () => Promise.resolve(text)) {
+  stub.byId(inputId).files = [{ size: text.length, text: read }];
+  stub.byId(inputId).value = "picked.json";
+  stub.byId(inputId).dispatch("change", {});
+  await flush();
+}
+
+const CLEARABLE = [
+  ["inventory", "Clear fixture inventory"],
+  ["baseline", "Clear baseline report"],
+  ["current", "Clear current report"],
+];
+
+test("every file picker is a labelled native file input in the Tab order", () => {
+  const html = read("index.html");
+  for (const id of ["file", "inventory-file", "baseline-file", "current-file"]) {
+    const input = html.match(new RegExp(`<input id="${id}"[^>]*>`));
+    assert.ok(input, id + " exists");
+    assert.match(input[0], /type="file"/, id + " opens the chooser on Enter and Space");
+    assert.doesNotMatch(input[0], /tabindex|disabled|\bhidden\b/, id + " stays focusable");
+    assert.match(html, new RegExp(`<label for="${id}">`), id + " is labelled");
+  }
+});
+
+test("clear controls are named buttons, hidden until a file is picked", async () => {
+  const html = read("index.html");
+  assert.match(html, /id="inventory-status" aria-live="polite"/);
+  assert.match(html, /id="compare-status" aria-live="polite"/);
+  const stub = dom();
+  for (const [name, label] of CLEARABLE) {
+    assert.match(html, new RegExp(`<button id="${name}-clear" type="button" aria-label="${label}" hidden>`));
+    assert.equal(stub.byId(name + "-clear").hidden, true);
+    await pickFile(stub, name + "-file", "{not json");
+    assert.equal(stub.byId(name + "-clear").hidden, false, "a refused file can be cleared too");
+  }
+});
+
+test("the main dropzone loads a dropped report like the other pickers", async () => {
+  const stub = dom();
+  const text = JSON.stringify(report());
+  stub.byId("drop").dispatch("dragover", {});
+  assert.equal(stub.byId("drop").getAttribute("data-active"), "true");
+  stub.byId("drop").dispatch("drop", {
+    dataTransfer: { files: [{ size: text.length, text: () => Promise.resolve(text) }] },
+  });
+  await flush();
+  assert.equal(stub.byId("drop").getAttribute("data-active"), null);
+  assert.equal(visibleCards(stub), 4);
+});
+
+test("clearing the inventory unloads it, announces it and returns focus", async () => {
+  const stub = dom();
+  await loadReport(stub, JSON.stringify(verifiedReport()));
+  await pickFile(stub, "inventory-file", JSON.stringify(INVENTORY));
+
+  stub.byId("inventory-clear").dispatch("click", {});
+  assert.equal(stub.byId("inventory-status").textContent, "Fixture inventory cleared.");
+  assert.equal(stub.byId("inventory-file").value, "", "the same file can be picked again");
+  assert.equal(stub.byId("inventory-clear").hidden, true);
+  assert.deepEqual(stub.focusLog.slice(-1), ["inventory-file"]);
+
+  identityOf(stub, "attention").dispatch("click", {});
+  assert.ok(detailText(stub).includes("no fixture inventory loaded"));
+  assert.equal(visibleCards(stub), 4, "the report stays loaded");
+});
+
+test("clearing one comparison side removes the comparison and keeps the other", async () => {
+  for (const [name, other, notice] of [
+    ["baseline", "current", "Baseline report cleared."],
+    ["current", "baseline", "Current report cleared."],
+  ]) {
+    const stub = dom();
+    await pickFile(stub, "baseline-file", JSON.stringify(report()));
+    await pickFile(stub, "current-file", JSON.stringify(report()));
+    assert.equal(stub.byId("compare-result").hidden, false);
+
+    stub.byId(name + "-clear").dispatch("click", {});
+    const status = stub.byId("compare-status").textContent;
+    assert.ok(status.startsWith(notice), status);
+    assert.match(status, new RegExp(name + ": no file loaded yet\\.", "i"));
+    assert.match(status, new RegExp(other + ": loaded\\.", "i"));
+    assert.equal(stub.byId("compare-result").hidden, true);
+    assert.equal(stub.byId("compare-body").children.length, 0);
+    assert.equal(stub.byId(name + "-file").value, "");
+    assert.equal(stub.byId(name + "-clear").hidden, true);
+    assert.equal(stub.byId(other + "-clear").hidden, false);
+    assert.deepEqual(stub.focusLog.slice(-1), [name + "-file"]);
+  }
+});
+
+test("a read that finishes after Clear does not bring the file back", async () => {
+  for (const [name] of CLEARABLE) {
+    const stub = dom();
+    const text = JSON.stringify(name === "inventory" ? INVENTORY : report());
+    for (const settle of ["resolve", "reject"]) {
+      let finish;
+      const pending = new Promise((resolve, reject) => {
+        finish = settle === "resolve" ? () => resolve(text) : () => reject(new Error("gone"));
+      });
+      await pickFile(stub, name + "-file", text, () => pending);
+      stub.byId(name + "-clear").dispatch("click", {});
+      const statusId = name === "inventory" ? "inventory-status" : "compare-status";
+      const cleared = stub.byId(statusId).textContent;
+      finish();
+      await flush();
+      assert.equal(stub.byId(statusId).textContent, cleared, name + " " + settle);
+      assert.equal(stub.byId(name + "-clear").hidden, true);
+    }
+  }
+});

@@ -217,7 +217,8 @@ fn entry(fixture: &LoadedFixture, fixtures_dir: &Path) -> InventoryFixture {
 /// the path is not under the directory (it always is when the fixture
 /// came from `load_directory`, so this only keeps the field valid).
 fn relative_path(fixtures_dir: &Path, path: &Path) -> String {
-    let relative = path.strip_prefix(fixtures_dir).unwrap_or(path);
+    // An empty relative path has no components, so it takes the fallback below.
+    let relative = path.strip_prefix(fixtures_dir).unwrap_or(Path::new(""));
     let mut parts = Vec::new();
     for component in relative.components() {
         if let std::path::Component::Normal(part) = component {
@@ -440,5 +441,135 @@ mod tests {
             "{rendered}"
         );
         assert!(rendered.ends_with("}\n"), "{rendered}");
+    }
+
+    /// Joins components with the platform's own separator, so the assertions
+    /// below hold on Windows as well.
+    fn path_of(parts: &[&str]) -> std::path::PathBuf {
+        parts.iter().collect()
+    }
+
+    #[test]
+    fn nested_fixture_paths_are_joined_with_slashes() {
+        let root = path_of(&["project", "fixtures"]);
+        for (parts, expected) in [
+            (&["foo.toml"][..], "foo.toml"),
+            (&["xdr", "foo.toml"][..], "xdr/foo.toml"),
+            (&["xdr", "cap84", "foo.toml"][..], "xdr/cap84/foo.toml"),
+        ] {
+            assert_eq!(relative_path(&root, &root.join(path_of(parts))), expected);
+        }
+    }
+
+    #[test]
+    fn a_nested_fixture_keeps_its_subdirectories_in_the_document() {
+        let mut nested = fixture("p28-xdr-1", 28, Surface::Xdr, false);
+        nested.source_path = path_of(&["fixtures", "xdr", "cap84", "foo.toml"]);
+        let inventory = build(28, true, Path::new("fixtures"), &[nested]);
+        let value: serde_json::Value = serde_json::from_str(&render(&inventory)).unwrap();
+        assert_eq!(value["fixtures"][0]["path"], "xdr/cap84/foo.toml");
+    }
+
+    #[test]
+    fn parent_and_current_directory_components_never_reach_the_document() {
+        let root = Path::new("fixtures");
+        for parts in [
+            &["fixtures", "..", "foo.toml"][..],
+            &["fixtures", ".", "foo.toml"][..],
+        ] {
+            assert_eq!(relative_path(root, &path_of(parts)), "foo.toml");
+        }
+    }
+
+    #[test]
+    fn a_path_outside_the_fixture_directory_falls_back_to_its_file_name() {
+        let absolute = std::env::temp_dir().join("elsewhere").join("foo.toml");
+        for outside in [
+            path_of(&["elsewhere", "xdr", "foo.toml"]),
+            path_of(&["..", "elsewhere", "foo.toml"]),
+            // A shared name prefix is not containment.
+            path_of(&["fixtures-old", "foo.toml"]),
+            absolute,
+        ] {
+            assert_eq!(
+                relative_path(Path::new("fixtures"), &outside),
+                "foo.toml",
+                "{}",
+                outside.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_fixture_directory_itself_falls_back_to_its_own_name() {
+        let root = path_of(&["project", "fixtures"]);
+        assert_eq!(relative_path(&root, &root), "fixtures");
+    }
+
+    #[test]
+    fn source_reference_is_emitted_when_present_and_omitted_when_none() {
+        let mut with_reference = fixture("p28-xdr-1", 28, Surface::Xdr, false);
+        with_reference.metadata.source_reference = Some("CAP-0083".to_string());
+        let without_reference = fixture("p28-xdr-2", 28, Surface::Xdr, false);
+
+        let inventory = build(
+            28,
+            true,
+            Path::new("fixtures"),
+            &[with_reference, without_reference],
+        );
+        let value: serde_json::Value = serde_json::from_str(&render(&inventory)).unwrap();
+
+        assert_eq!(value["fixtures"][0]["sourceReference"], "CAP-0083");
+        // Omitted altogether, not serialized as `null`.
+        assert!(value["fixtures"][1].get("sourceReference").is_none());
+    }
+
+    #[test]
+    fn other_protocols_tallies_each_non_target_protocol_deterministically() {
+        let load = |specs: &[(&str, u32)]| -> Vec<LoadedFixture> {
+            specs
+                .iter()
+                .map(|&(id, protocol)| fixture(id, protocol, Surface::Xdr, false))
+                .collect()
+        };
+        let mut specs = [
+            ("p29-a", 29),
+            ("p27-a", 27),
+            ("p28-a", 28),
+            ("p100-a", 100),
+            ("p27-b", 27),
+            ("p29-b", 29),
+            ("p27-c", 27),
+        ];
+        let inventory = build(28, true, Path::new("fixtures"), &load(&specs));
+        specs.reverse();
+        let reversed = build(28, true, Path::new("fixtures"), &load(&specs));
+
+        let rendered = render(&inventory);
+        assert_eq!(rendered, render(&reversed), "load order must not matter");
+        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(
+            value["otherProtocols"],
+            serde_json::json!({ "27": 3, "29": 2, "100": 1 })
+        );
+        assert_eq!(value["counts"]["total"], 1);
+    }
+
+    #[test]
+    fn a_missing_or_non_string_body_field_is_omitted() {
+        let mut missing = fixture("p28-rpc-1", 28, Surface::Rpc, false);
+        missing.body = toml::Value::Table(toml::map::Map::new());
+        let mut not_a_string = fixture("p28-rpc-2", 28, Surface::Rpc, false);
+        not_a_string.body = toml::Value::Table(toml::map::Map::from_iter([(
+            "method".to_string(),
+            toml::Value::Integer(7),
+        )]));
+
+        let inventory = build(28, true, Path::new("fixtures"), &[missing, not_a_string]);
+        let value: serde_json::Value = serde_json::from_str(&render(&inventory)).unwrap();
+
+        assert!(value["fixtures"][0].get("method").is_none());
+        assert!(value["fixtures"][1].get("method").is_none());
     }
 }

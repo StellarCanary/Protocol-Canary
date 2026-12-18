@@ -13,6 +13,9 @@ server, then choose a report file.
   `connect-src 'none'` in a Content-Security-Policy meta tag, so a request is
   blocked even if a bug tried to make one.
 - Report text is inserted with `textContent` only.
+- The summary shows the Git branch and commit (marked `(dirty)` when the
+  report says so) and the tool's build commit, each only when the report
+  carries it.
 - Nothing is persisted except the theme preference, in `localStorage` under the
   `stellar-canary-viewer:` prefix.
 - Files over 10 MiB are refused before they are read.
@@ -80,7 +83,10 @@ fixture button carries an `aria-label` naming its surface and identity, and
 the dialog's copy controls do too, so nothing is labelled by the single
 word "Copy". The search results area is an `aria-live="polite"` region
 announcing the filtered counts and the empty state, and the copy result is
-announced through a `role="status"` region. Focus is drawn as a 3px ring in
+announced through a `role="status"` region. The file inputs are native, so
+Enter and Space open the file chooser, and the optional inventory and each
+comparison side have a Clear button that unloads the file and announces it
+through a polite live region. Focus is drawn as a 3px ring in
 both themes, and every colour pair is verified against WCAG AA by the test
 suite (text at 4.5:1, borders and focus at 3:1).
 

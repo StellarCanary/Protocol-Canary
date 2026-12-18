@@ -1104,7 +1104,10 @@ fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
     } else {
         root.join(path)
     };
-    let relative = absolute.strip_prefix(root).ok()?;
+    // Both sides are normalized first, so `sub/../file` is recognized as inside
+    // the root and `../file` as outside it.
+    let absolute = normalize_lexically(&absolute);
+    let relative = absolute.strip_prefix(normalize_lexically(root)).ok()?;
     let mut parts = Vec::new();
     for component in relative.components() {
         match component {
@@ -1113,6 +1116,29 @@ fn relative_to_root(root: &Path, path: &Path) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// Resolves `.` and `..` in `path` without reading the file system. A `..`
+/// directly under a file system root is dropped, as the OS does; one at the
+/// start of a relative path is kept, because nothing is there to cancel it.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(component),
+            },
+            _ => normalized.push(component),
+        }
+    }
+    normalized
 }
 
 /// Lists available compatibility fixtures for a protocol version.
@@ -1390,17 +1416,47 @@ pub fn run_diff(args: DiffArgs) -> ExitCode {
 }
 
 fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
-    let read = |path: &Path| -> Result<String, DiffCommandError> {
-        std::fs::read_to_string(path).map_err(|e| {
+    // Reads one report without ever holding more than `MAX_REPORT_BYTES + 1`
+    // bytes: the file's length is checked first, and the read itself is
+    // capped, so a huge (or growing) file is refused before it is buffered.
+    let read = |path: &Path, side: diff::Side| -> Result<String, DiffCommandError> {
+        use std::io::Read;
+
+        let read_failed = |e: std::io::Error| {
             DiffCommandError::new(
                 ExitCode::ConfigurationError,
                 format!("failed to read report file {}: {e}", path.display()),
             )
-        })
+        };
+        let too_large = |size: u64| {
+            DiffCommandError::new(
+                ExitCode::ConfigurationError,
+                diff::Ineligible::TooLarge {
+                    side,
+                    size: usize::try_from(size).unwrap_or(usize::MAX),
+                }
+                .to_string(),
+            )
+        };
+
+        let file = std::fs::File::open(path).map_err(read_failed)?;
+        let declared = file.metadata().map_err(read_failed)?.len();
+        if declared > diff::MAX_REPORT_BYTES as u64 {
+            return Err(too_large(declared));
+        }
+
+        let mut text = String::new();
+        file.take(diff::MAX_REPORT_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(read_failed)?;
+        if text.len() > diff::MAX_REPORT_BYTES {
+            return Err(too_large(text.len() as u64));
+        }
+        Ok(text)
     };
 
-    let current = read(&args.current_report)?;
-    let baseline = read(&args.baseline_report)?;
+    let current = read(&args.current_report, diff::Side::Current)?;
+    let baseline = read(&args.baseline_report, diff::Side::Baseline)?;
 
     // Eligibility (a supported schemaVersion on both sides, the same
     // targetProtocol, no duplicate identities) is checked here and
@@ -2645,6 +2701,61 @@ mod tests {
         assert!(
             err.to_string().contains("invalid report file"),
             "error must say the report is invalid, got: {err}"
+        );
+    }
+
+    #[test]
+    fn relative_to_root_resolves_parent_components_inside_the_root() {
+        let root = std::env::temp_dir().join("project");
+        for (path, expected) in [
+            (".stellar-canary.toml", Some(".stellar-canary.toml")),
+            (
+                "./sub/../.stellar-canary.toml",
+                Some(".stellar-canary.toml"),
+            ),
+            ("sub/./nested/../canary.toml", Some("sub/canary.toml")),
+            ("../project/canary.toml", Some("canary.toml")),
+            ("../outside.toml", None),
+            ("sub/../../outside.toml", None),
+            ("../project-old/canary.toml", None),
+        ] {
+            assert_eq!(
+                relative_to_root(&root, Path::new(path)).as_deref(),
+                expected,
+                "relative {path}"
+            );
+            assert_eq!(
+                relative_to_root(&root, &root.join(path)).as_deref(),
+                expected,
+                "absolute {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_to_root_normalizes_the_root_too() {
+        let base = std::env::temp_dir();
+        let root = base.join("other").join("..").join("project");
+        assert_eq!(
+            relative_to_root(&root, &base.join("project").join("canary.toml")).as_deref(),
+            Some("canary.toml")
+        );
+    }
+
+    #[test]
+    fn lexical_normalization_never_climbs_above_an_absolute_root() {
+        let top = std::env::temp_dir()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_path_buf();
+        assert_eq!(
+            normalize_lexically(&top.join("..").join("a")),
+            top.join("a")
+        );
+        assert_eq!(
+            normalize_lexically(Path::new("../../a")),
+            Path::new("..").join("..").join("a")
         );
     }
 }

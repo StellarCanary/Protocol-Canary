@@ -24,9 +24,9 @@ use canary_xdr::{
 };
 use stellar_xdr::{
     AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
-    Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, LiquidityPoolEntry, MuxedAccount,
-    OfferEntry, ReadXdr, ScVal, SignerKey, StellarValue, TransactionEnvelope, TrustLineEntry,
-    TtlEntry, WriteXdr,
+    Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry,
+    MuxedAccount, OfferEntry, ReadXdr, ScVal, SignerKey, StellarValue, TransactionEnvelope,
+    TrustLineEntry, TtlEntry, WriteXdr,
 };
 
 fn to_base64(bytes: &[u8]) -> String {
@@ -135,6 +135,7 @@ fn every_supported_type_name_displays_and_parses_back() {
         XdrTypeName::ScVal,
         XdrTypeName::TransactionEnvelope,
         XdrTypeName::LedgerEntry,
+        XdrTypeName::LedgerKey,
         XdrTypeName::LedgerHeader,
         XdrTypeName::LedgerCloseMeta,
         XdrTypeName::ConfigSettingEntry,
@@ -165,6 +166,7 @@ fn an_unknown_type_name_is_rejected_with_the_supported_list() {
         "ScVal",
         "TransactionEnvelope",
         "LedgerEntry",
+        "LedgerKey",
         "LedgerHeader",
         "LedgerCloseMeta",
         "ConfigSettingEntry",
@@ -492,6 +494,7 @@ fn encoding_every_decoded_variant_is_total() {
         DecodedValue::ScVal(ScVal::Bool(true)),
         DecodedValue::TransactionEnvelope(Box::default()),
         DecodedValue::LedgerEntry(Box::default()),
+        DecodedValue::LedgerKey(Box::default()),
         DecodedValue::LedgerHeader(Box::default()),
         DecodedValue::LedgerCloseMeta(Box::default()),
         DecodedValue::ConfigSettingEntry(ConfigSettingEntry::default()),
@@ -514,6 +517,7 @@ fn encoding_every_decoded_variant_is_total() {
             DecodedValue::ScVal(_) => XdrTypeName::ScVal,
             DecodedValue::TransactionEnvelope(_) => XdrTypeName::TransactionEnvelope,
             DecodedValue::LedgerEntry(_) => XdrTypeName::LedgerEntry,
+            DecodedValue::LedgerKey(_) => XdrTypeName::LedgerKey,
             DecodedValue::LedgerHeader(_) => XdrTypeName::LedgerHeader,
             DecodedValue::LedgerCloseMeta(_) => XdrTypeName::LedgerCloseMeta,
             DecodedValue::ConfigSettingEntry(_) => XdrTypeName::ConfigSettingEntry,
@@ -551,6 +555,11 @@ fn the_typed_encoders_are_total_and_deterministic() {
     let entry = LedgerEntry::default();
     let first = encode_ledger_entry(&entry).expect("ledger entries always encode");
     let second = encode_ledger_entry(&entry).expect("ledger entries always encode");
+    assert_eq!(first, second);
+
+    let key = LedgerKey::default();
+    let first = canary_xdr::encode_ledger_key(&key).expect("ledger keys always encode");
+    let second = canary_xdr::encode_ledger_key(&key).expect("ledger keys always encode");
     assert_eq!(first, second);
 
     let header = LedgerHeader::default();

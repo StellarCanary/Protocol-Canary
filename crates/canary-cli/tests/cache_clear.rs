@@ -117,6 +117,34 @@ fn cache_clear_fails_when_cache_target_is_a_file() {
     );
 }
 
+/// A cache clear failure prints the same `Hint:` line as other commands.
+#[cfg(unix)]
+#[test]
+fn cache_clear_failures_render_a_hint() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempProject::new("cache-clear-hint");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    let cache_dir = dir.path.join(".stellar-canary-cache");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let output = run_in(&dir.path, &["cache", "clear"]);
+    // Restore permissions before asserting so cleanup always succeeds.
+    let _ = std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o755));
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("error: ") && message.contains("Hint: "),
+        "cache clear failure must print an error line and a hint, got: {message}"
+    );
+    assert!(
+        message.contains("file mode"),
+        "the permission hint must explain the file mode, got: {message}"
+    );
+}
+
 /// Tests that `cache clear` fails when `--cache-dir` points to a regular
 /// file instead of a directory.
 #[test]

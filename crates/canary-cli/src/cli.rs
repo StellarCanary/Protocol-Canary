@@ -510,9 +510,9 @@ pub struct InspectArgs {
     pub fixture: Option<String>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
-    /// paths are resolved against it. The root is never searched for in
-    /// parent directories.
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it. The root is never searched for in parent
+    /// directories.
     #[arg(long = "project-root", value_name = "PATH")]
     pub project_root: Option<PathBuf>,
 
@@ -588,9 +588,9 @@ pub struct FixturesArgs {
     pub fixtures_dir: Option<PathBuf>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
-    /// paths are resolved against it. The root is never searched for in
-    /// parent directories.
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it. The root is never searched for in parent
+    /// directories.
     #[arg(long = "project-root", value_name = "PATH")]
     pub project_root: Option<PathBuf>,
 
@@ -626,12 +626,14 @@ pub struct FixturesArgs {
 /// `check --format json | stellar-canary report -` can pipe a run straight
 /// into a Markdown job summary.
 ///
-/// The two fields map one-to-one onto the subcommand's arguments:
+/// The fields map one-to-one onto the subcommand's arguments:
 ///
 /// - [`ReportArgs::path`] is the positional report file, or `-` to read the
 ///   report from standard input until EOF (capped at 10 MiB).
 /// - [`ReportArgs::format`] is the `--format` flag: `markdown` by default,
 ///   with `terminal`, `json` and `junit` available.
+/// - [`ReportArgs::output`] is the optional `--output` flag: the rendered
+///   report is also written atomically to that path.
 ///
 /// Parsing is performed by `clap` and performs no I/O and cannot panic: a
 /// missing path, an unknown format, or an unreadable or malformed report is
@@ -655,6 +657,10 @@ pub struct ReportArgs {
     /// Output format to render the stored report as.
     #[arg(long, value_enum, default_value_t = OutputFormat::Markdown)]
     pub format: OutputFormat,
+
+    /// Also write the rendered report to this path (atomically).
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -689,6 +695,10 @@ pub struct DiffArgs {
 
     /// Path to the baseline report to compare the current report against.
     pub baseline_report: PathBuf,
+
+    /// Also write the diff JSON to this path (atomically).
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -954,6 +964,34 @@ mod tests {
             assert_eq!(args.output, Some(PathBuf::from("result.json")));
         } else {
             panic!("Expected Check command");
+        }
+    }
+
+    #[test]
+    fn report_and_diff_accept_output_flag() {
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "report",
+            "result.json",
+            "--output",
+            "out.md",
+        ]);
+        match cli.command {
+            Command::Report(args) => assert_eq!(args.output, Some(PathBuf::from("out.md"))),
+            other => panic!("unexpected command {other:?}"),
+        }
+
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "diff.json",
+        ]);
+        match cli.command {
+            Command::Diff(args) => assert_eq!(args.output, Some(PathBuf::from("diff.json"))),
+            other => panic!("unexpected command {other:?}"),
         }
     }
 

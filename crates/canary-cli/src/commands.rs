@@ -1373,6 +1373,9 @@ fn run_report_inner(args: ReportArgs) -> Result<ExitCode, CanaryError> {
         OutputFormat::Markdown => MarkdownReporter::render(&report_input),
         OutputFormat::JUnit => JUnitReporter::render(&report_input),
     };
+    if let Some(path) = &args.output {
+        write_report_file(path, &rendered)?;
+    }
     println!("{rendered}");
 
     let exit_code = canary_core::exit_code_for_run(&report_input.results, report_input.decision);
@@ -1409,7 +1412,10 @@ pub fn run_diff(args: DiffArgs) -> ExitCode {
     match run_diff_inner(args) {
         Ok(exit_code) => exit_code,
         Err(err) => {
-            eprintln!("error: {}", err.message);
+            match hint_for(&err.message) {
+                Some(hint) => eprintln!("error: {}\nHint: {hint}", err.message),
+                None => eprintln!("error: {}", err.message),
+            }
             err.exit_code
         }
     }
@@ -1467,8 +1473,13 @@ fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
 
     // The diffVersion 1 JSON goes to stdout regardless of the verdict,
     // mirroring `check --json`: CI consumes stdout, gating on the exit
-    // code.
-    println!("{}", comparison.to_json());
+    // code. `--output` also writes the same bytes to a file, atomically.
+    let rendered = comparison.to_json();
+    if let Some(path) = &args.output {
+        write_report_file(path, &rendered)
+            .map_err(|err| DiffCommandError::new(ExitCode::ConfigurationError, err.to_string()))?;
+    }
+    println!("{rendered}");
 
     Ok(match comparison.verdict {
         diff::Verdict::Regression | diff::Verdict::CoverageLost => ExitCode::CompatibilityFailure,
@@ -1502,7 +1513,7 @@ pub fn run_lock(args: LockArgs) -> ExitCode {
     match run_lock_inner(args) {
         Ok(exit_code) => exit_code,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(&err);
             ExitCode::from(&err)
         }
     }
@@ -1575,7 +1586,9 @@ pub fn run_version() -> ExitCode {
 ///
 /// Computes the CF-02 canonical pack digest and verifies that all fixture
 /// files match their SHA-256 hashes recorded in the registry. Exits 0 on
-/// success, 1 on any verification failure.
+/// success and 6 ([`ExitCode::VerificationFailure`]) on any verification
+/// failure. The pack path must be an unpacked directory; archives are
+/// rejected as a configuration error (exit code 2).
 ///
 /// # Errors
 ///
@@ -1828,7 +1841,7 @@ pub fn run_cache_clear(args: CacheClearArgs) -> ExitCode {
     match run_cache_clear_inner(args) {
         Ok(exit_code) => exit_code,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(&err);
             ExitCode::from(&err)
         }
     }
@@ -2621,7 +2634,11 @@ mod tests {
     }
 
     fn report_args(path: PathBuf, format: OutputFormat) -> ReportArgs {
-        ReportArgs { path, format }
+        ReportArgs {
+            path,
+            format,
+            output: None,
+        }
     }
 
     #[test]

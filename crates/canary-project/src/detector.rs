@@ -212,9 +212,11 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
     }
 
     // 2b. pnpm workspace members (reuses parsed member manifests and dependencies)
+    let mut discovered_js_members = std::collections::BTreeSet::new();
     let pnpm_workspace_scan = scan_pnpm_workspace_detailed_with_limit(
         root,
         MAX_WORKSPACE_MEMBERS.saturating_sub(cargo_member_count),
+        &mut discovered_js_members,
     );
     let pnpm_member_count = pnpm_workspace_scan.members.len();
     diagnostics.extend(pnpm_workspace_scan.diagnostics);
@@ -277,6 +279,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                                     root,
                                     npm_member_limit,
                                     &value,
+                                    &discovered_js_members,
                                 );
                                 diagnostics.extend(npm_workspace_scan.diagnostics);
                                 for member in npm_workspace_scan.members {
@@ -1649,5 +1652,137 @@ mod tests {
             .collect();
         assert_eq!(unparseable.len(), 1);
         assert!(unparseable[0].detail.contains("package.json"));
+    }
+
+    #[test]
+    fn overlapping_pnpm_and_npm_workspaces_do_not_duplicate_manifests_or_double_count_limit() {
+        let dir = crate::test_support::temp_dir("detect-js-ws-dedup-overlap");
+        std::fs::write(
+            dir.path.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        let root_pkg_raw = r#"{"name":"root","workspaces":["packages/*"]}"#;
+        std::fs::write(dir.path.join("package.json"), root_pkg_raw).unwrap();
+
+        // 40 packages: 40 + 40 = 80 > MAX_WORKSPACE_MEMBERS (64) if double-counted.
+        for i in 0..40 {
+            let pkg_dir = dir.path.join(format!("packages/p{i:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            let body = if i == 0 {
+                r#"{"dependencies":{"@stellar/stellar-sdk":"^13.0.0"}}"#
+            } else {
+                "{}"
+            };
+            std::fs::write(pkg_dir.join("package.json"), body).unwrap();
+        }
+
+        // Verify directly that the npm scan emits no duplicate members after pnpm.
+        let mut discovered = std::collections::BTreeSet::new();
+        let pnpm_scan = scan_pnpm_workspace_detailed_with_limit(
+            &dir.path,
+            MAX_WORKSPACE_MEMBERS,
+            &mut discovered,
+        );
+        assert_eq!(pnpm_scan.members.len(), 40);
+        assert_eq!(discovered.len(), 40);
+        let root_pkg_val: serde_json::Value = serde_json::from_str(root_pkg_raw).unwrap();
+        let npm_scan = scan_npm_workspace_detailed_from_value(
+            &dir.path,
+            MAX_WORKSPACE_MEMBERS.saturating_sub(pnpm_scan.members.len()),
+            &root_pkg_val,
+            &discovered,
+        );
+        assert!(
+            npm_scan.members.is_empty(),
+            "expected no duplicate npm members, got: {:?}",
+            npm_scan
+                .members
+                .iter()
+                .map(|m| m.path.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            npm_scan.diagnostics.is_empty(),
+            "expected no false scan-bound diagnostic, got: {:?}",
+            npm_scan.diagnostics
+        );
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::RpcConsumer);
+        assert_eq!(details.workspace_members.len(), 40);
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when 40 unique members overlap across pnpm and npm, got: {:?}",
+            details.diagnostics
+        );
+        let sdk_ev = details
+            .capability_evidence
+            .iter()
+            .find(|c| c.capability == Capability::StellarSdkDependency)
+            .expect("stellar sdk evidence");
+        assert_eq!(sdk_ev.evidence.len(), 1);
+        assert_eq!(sdk_ev.evidence[0].manifest, "packages/p00/package.json");
+    }
+
+    #[test]
+    fn partially_overlapping_pnpm_and_npm_workspaces_scan_unique_npm_members_without_duplication() {
+        let dir = crate::test_support::temp_dir("detect-js-ws-dedup-partial");
+        std::fs::write(
+            dir.path.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*","apps/*"]}"#,
+        )
+        .unwrap();
+
+        // 40 overlapping packages + 10 unique apps = 50 total (within MAX_WORKSPACE_MEMBERS = 64).
+        for i in 0..40 {
+            let pkg_dir = dir.path.join(format!("packages/p{i:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(pkg_dir.join("package.json"), "{}").unwrap();
+        }
+        // Include an invalid overlapping member to ensure its diagnostic is not duplicated.
+        let broken_dir = dir.path.join("packages/z_broken");
+        std::fs::create_dir_all(&broken_dir).unwrap();
+        std::fs::write(broken_dir.join("package.json"), "{ invalid json").unwrap();
+
+        for i in 0..10 {
+            let app_dir = dir.path.join(format!("apps/a{i:02}"));
+            std::fs::create_dir_all(&app_dir).unwrap();
+            let body = if i == 0 {
+                r#"{"dependencies":{"stellar-sdk":"^12.0.0"}}"#
+            } else {
+                "{}"
+            };
+            std::fs::write(app_dir.join("package.json"), body).unwrap();
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::StellarSdk);
+        assert_eq!(details.workspace_members.len(), 50);
+        assert!(details
+            .inspected
+            .contains(&"apps/a00/package.json".to_string()));
+        assert!(!details
+            .diagnostics
+            .iter()
+            .any(|d| d.code == crate::workspace::DiagnosticCode::ScanBoundReached));
+        let unparseable_count = details
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.code == crate::workspace::DiagnosticCode::ManifestUnparseable
+                    && d.detail.contains("packages/z_broken/package.json")
+            })
+            .count();
+        assert_eq!(
+            unparseable_count, 1,
+            "overlapping invalid member should only be diagnosed once: {:?}",
+            details.diagnostics
+        );
     }
 }

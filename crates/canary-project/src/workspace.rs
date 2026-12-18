@@ -224,7 +224,9 @@ pub(crate) fn scan_cargo_workspace_detailed_from_value(
 
 /// Discovers pnpm workspace members from `pnpm-workspace.yaml` using CF-07 bounds.
 pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
-    scan_pnpm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS).into_workspace_scan()
+    let mut discovered = BTreeSet::new();
+    scan_pnpm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS, &mut discovered)
+        .into_workspace_scan()
 }
 
 /// Scans `pnpm-workspace.yaml` at `root`, reading at most `member_limit`
@@ -253,6 +255,7 @@ pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
 pub(crate) fn scan_pnpm_workspace_detailed_with_limit(
     root: &Path,
     member_limit: usize,
+    discovered: &mut BTreeSet<String>,
 ) -> DetailedWorkspaceScan {
     let mut scan = DetailedWorkspaceScan::default();
     let manifest_path = root.join("pnpm-workspace.yaml");
@@ -368,14 +371,18 @@ pub(crate) fn scan_pnpm_workspace_detailed_with_limit(
 /// vocabulary. A root without `package.json`, or without a `workspaces`
 /// field, is an empty scan rather than an error — like the other scanners.
 pub fn scan_npm_workspace(root: &Path) -> WorkspaceScan {
-    scan_npm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS).into_workspace_scan()
+    let already_discovered = BTreeSet::new();
+    scan_npm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS, &already_discovered)
+        .into_workspace_scan()
 }
 
 /// Scans the root `package.json` `workspaces` field at `root`, reading at
-/// most `member_limit` member manifests.
+/// most `member_limit` member manifests and skipping any member paths in
+/// `already_discovered`.
 fn scan_npm_workspace_detailed_with_limit(
     root: &Path,
     member_limit: usize,
+    already_discovered: &BTreeSet<String>,
 ) -> DetailedWorkspaceScan {
     let mut scan = DetailedWorkspaceScan::default();
     let manifest_path = root.join("package.json");
@@ -424,12 +431,14 @@ fn scan_npm_workspace_detailed_with_limit(
             return scan;
         }
     };
-    scan_npm_workspace_detailed_from_value(root, member_limit, &value)
+    scan_npm_workspace_detailed_from_value(root, member_limit, &value, already_discovered)
 }
 
 /// Scans npm workspace members from an already-parsed root `package.json`
-/// [`serde_json::Value`], reading at most `member_limit` member manifests and
-/// preserving parsed per-section dependency entries.
+/// [`serde_json::Value`], reading at most `member_limit` member manifests,
+/// skipping any member paths in `already_discovered` (such as members already
+/// scanned from `pnpm-workspace.yaml`), and preserving parsed per-section
+/// dependency entries.
 ///
 /// This is the npm counterpart of [`scan_pnpm_workspace_detailed_with_limit`]
 /// and uses the same limit semantics: detection passes it the remainder of the
@@ -438,6 +447,7 @@ pub(crate) fn scan_npm_workspace_detailed_from_value(
     root: &Path,
     member_limit: usize,
     value: &serde_json::Value,
+    already_discovered: &BTreeSet<String>,
 ) -> DetailedWorkspaceScan {
     let mut scan = DetailedWorkspaceScan::default();
     let patterns = match parse_npm_workspace_patterns_from_value(value) {

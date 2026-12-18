@@ -110,7 +110,7 @@ fn inspect_format_json_emits_valid_ca03_json() {
 
     // Fingerprint fields
     assert_eq!(doc["fingerprint"]["fingerprintVersion"], 1);
-    assert_eq!(doc["fingerprint"]["detector"], 1);
+    assert_eq!(doc["fingerprint"]["detector"], 2);
     let digest = doc["fingerprint"]["digest"]
         .as_str()
         .expect("digest string");

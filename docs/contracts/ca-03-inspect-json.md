@@ -90,7 +90,7 @@ Illustrative, not real data:
   },
   "fingerprint": {
     "fingerprintVersion": 1,
-    "detector": 1,
+    "detector": 2,
     "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "inputs": 2
   }

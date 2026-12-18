@@ -485,6 +485,48 @@ fn cargo_and_npm_members_share_the_64_member_detection_limit() {
         .any(|diagnostic| diagnostic.code == DiagnosticCode::ScanBoundReached));
 }
 
+#[test]
+fn npm_workspaces_apply_exclusion_patterns() {
+    let dir = Scratch::new("npm-exclusions");
+    dir.write(
+        "package.json",
+        r#"{"workspaces":["packages/*", "!packages/ignored", "!packages/legacy-*"]}"#,
+    );
+    dir.write(
+        "packages/sdk/package.json",
+        r#"{"dependencies":{"@stellar/stellar-sdk":"^13"}}"#,
+    );
+    dir.write(
+        "packages/ignored/package.json",
+        r#"{"dependencies":{"soroban-sdk":"1"}}"#,
+    );
+    dir.write(
+        "packages/legacy-a/package.json",
+        r#"{"dependencies":{"soroban-sdk":"1"}}"#,
+    );
+
+    let scan = scan_npm_workspace(dir.path());
+    assert_eq!(member_paths(&scan), ["packages/sdk"]);
+    assert!(scan.has_dependency("@stellar/stellar-sdk"));
+    assert!(!scan.has_dependency("soroban-sdk"));
+    assert!(scan.diagnostics.is_empty(), "{:?}", scan.diagnostics);
+
+    let detection = detect_details(dir.path());
+    assert_eq!(detection.context.project_type, ProjectType::RpcConsumer);
+    assert_eq!(detection.workspace_members, ["packages/sdk"]);
+}
+
+#[test]
+fn npm_workspace_empty_exclusion_pattern_is_unsupported_syntax() {
+    let dir = Scratch::new("npm-empty-exclusion");
+    dir.write("package.json", r#"{"workspaces":["packages/*", "!"]}"#);
+    dir.write("packages/sdk/package.json", "{}");
+
+    let scan = scan_npm_workspace(dir.path());
+    assert_eq!(member_paths(&scan), ["packages/sdk"]);
+    assert_eq!(codes(&scan), ["unsupported-syntax"]);
+}
+
 // ---------------------------------------------------------------------------
 // Nested member paths and glob patterns
 // ---------------------------------------------------------------------------

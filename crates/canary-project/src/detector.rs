@@ -586,7 +586,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
     }
 }
 
-fn find_requirements_manifest_paths(
+pub(crate) fn find_requirements_manifest_paths(
     root: &Path,
     diagnostics: &mut Vec<crate::workspace::Diagnostic>,
 ) -> Vec<String> {

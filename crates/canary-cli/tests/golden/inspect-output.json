@@ -72,8 +72,8 @@
   },
   "fingerprint": {
     "fingerprintVersion": 1,
-    "detector": 1,
-    "digest": "sha256:859e9ac27cdbe3ee8bbaac66355d2e4ab98879e7c27f5d8a099e5a34ec0144bc",
+    "detector": 2,
+    "digest": "sha256:fb45c9f0336826349f250db87a888c18a46190d517c4b9acd7d6cb3d6ab26d88",
     "inputs": 1
   }
 }

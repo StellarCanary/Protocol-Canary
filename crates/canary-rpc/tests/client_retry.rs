@@ -564,7 +564,8 @@ async fn exhausted_server_error_retries_stop_at_the_attempt_limit() {
 // ── Non-retryable HTTP statuses (issue #501) ───────────────────────────
 
 /// HTTP 400 is not transient: with a non-JSON body the call fails on the
-/// first attempt as `InvalidJson`, and no retry budget changes that.
+/// first attempt as a non-retryable status error naming the status code,
+/// not as `InvalidJson`, and no retry budget changes that.
 #[tokio::test]
 async fn http_400_is_not_retried() {
     let server = MockServer::start().await;
@@ -582,9 +583,13 @@ async fn http_400_is_not_retried() {
         .await
         .expect_err("the endpoint rejects the request");
     match &err {
-        RpcError::InvalidJson { method, .. } => assert_eq!(method, "getNetwork"),
-        other => panic!("expected InvalidJson, got {other:?}"),
+        RpcError::InvalidResponse { method, reason } => {
+            assert_eq!(method, "getNetwork");
+            assert!(reason.contains("400"), "{reason}");
+        }
+        other => panic!("expected InvalidResponse naming status 400, got {other:?}"),
     }
+    assert!(!matches!(err, RpcError::InvalidJson { .. }));
     assert_eq!(
         request_count(&server).await,
         1,
@@ -592,8 +597,9 @@ async fn http_400_is_not_retried() {
     );
 }
 
-/// A 400 that *does* carry a JSON-RPC `error` object is a deterministic
-/// protocol rejection (`JsonRpcError`) — equally unretryable.
+/// A 400 that carries a JSON-RPC `error` object is still a failed HTTP
+/// response: the status is classified explicitly before the body is parsed,
+/// and the deterministic status error is not retried.
 #[tokio::test]
 async fn http_400_with_a_json_rpc_error_body_is_not_retried() {
     let server = MockServer::start().await;
@@ -614,13 +620,16 @@ async fn http_400_with_a_json_rpc_error_body_is_not_retried() {
         .get_network()
         .await
         .expect_err("the endpoint rejects the request");
-    assert!(
-        matches!(err, RpcError::JsonRpcError { code: -32600, .. }),
-        "unexpected error: {err}"
-    );
+    match &err {
+        RpcError::InvalidResponse { method, reason } => {
+            assert_eq!(method, "getNetwork");
+            assert!(reason.contains("400"), "{reason}");
+        }
+        other => panic!("expected InvalidResponse naming status 400, got {other:?}"),
+    }
     assert_eq!(
         request_count(&server).await,
         1,
-        "a JSON-RPC error must fail immediately, not be retried"
+        "a non-success HTTP status must fail immediately, not be retried"
     );
 }

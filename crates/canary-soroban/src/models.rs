@@ -4,16 +4,22 @@
 //! `simulateTransaction` returns a `results` array whose entries carry an
 //! `auth` array of required authorization entries — the addresses whose
 //! signatures the transaction will need to be accepted on-chain. This
-//! module turns those raw JSON objects into [`SimulationAuthEntry`]
-//! values that fixture assertions can evaluate deterministically.
+//! module turns those raw JSON objects and base64 `SorobanAuthorizationEntry`
+//! XDR strings into [`SimulationAuthEntry`] values that fixture assertions can
+//! evaluate deterministically.
 //!
 //! Following the project's CA-01 section 4.1 rule, parsing is a *read*
 //! of the raw JSON, never a rejection of it: an entry with a missing or
-//! mistyped field parses into a [`SimulationAuthEntry`] with that field
-//! absent, and a fixture assertion that depends on the field fails with
-//! a diagnostic naming it. Nothing here panics on any input.
+//! mistyped field, or a base64 string that is not a valid
+//! `SorobanAuthorizationEntry`, parses into a [`SimulationAuthEntry`] with
+//! those fields absent, and a fixture assertion that depends on the field
+//! fails with a diagnostic naming it. Nothing here panics on any input.
 
 use serde_json::Value as JsonValue;
+use stellar_xdr::{
+    Limits, ReadXdr, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
+    SorobanCredentials,
+};
 
 use canary_rpc::models::SimulationResult;
 
@@ -47,7 +53,18 @@ pub struct SimulationAuthEntry {
 impl SimulationAuthEntry {
     /// Parses one raw `auth` array element, keeping every field this
     /// model does not name out of the way rather than failing on it.
+    ///
+    /// Stellar RPC returns `auth` entries as base64-encoded
+    /// `SorobanAuthorizationEntry` XDR strings by default; those are decoded
+    /// here. A JSON object is also accepted for the lenient object form, and
+    /// any other value (including an undecodable XDR string) degrades to an
+    /// entry with every field absent.
     pub fn from_json(value: &JsonValue) -> Self {
+        if let Some(encoded) = value.as_str() {
+            return SorobanAuthorizationEntry::from_xdr_base64(encoded, Limits::none())
+                .map(|entry| Self::from_xdr_entry(&entry))
+                .unwrap_or_else(|_| Self::absent());
+        }
         let root_invocation = value.get("rootInvocation");
         Self {
             address: value
@@ -66,6 +83,49 @@ impl SimulationAuthEntry {
                 .and_then(|root| root.get("subInvocations"))
                 .and_then(JsonValue::as_array)
                 .map_or(0, Vec::len),
+        }
+    }
+
+    fn absent() -> Self {
+        Self {
+            address: None,
+            nonce: None,
+            has_signature: false,
+            root_function_name: None,
+            sub_invocation_count: 0,
+        }
+    }
+
+    fn from_xdr_entry(entry: &SorobanAuthorizationEntry) -> Self {
+        let (address, nonce, has_signature) = match &entry.credentials {
+            SorobanCredentials::SourceAccount => (None, None, false),
+            SorobanCredentials::Address(credentials)
+            | SorobanCredentials::AddressV2(credentials) => (
+                Some(credentials.address.to_string()),
+                Some(credentials.nonce),
+                !matches!(credentials.signature, ScVal::Void),
+            ),
+            SorobanCredentials::AddressWithDelegates(with_delegates) => {
+                let credentials = &with_delegates.address_credentials;
+                (
+                    Some(credentials.address.to_string()),
+                    Some(credentials.nonce),
+                    !matches!(credentials.signature, ScVal::Void)
+                        || !with_delegates.delegates.is_empty(),
+                )
+            }
+        };
+        let root_function_name = match &entry.root_invocation.function {
+            SorobanAuthorizedFunction::ContractFn(args) => Some(args.function_name.to_string()),
+            SorobanAuthorizedFunction::CreateContractHostFn(_)
+            | SorobanAuthorizedFunction::CreateContractV2HostFn(_) => None,
+        };
+        Self {
+            address,
+            nonce,
+            has_signature,
+            root_function_name,
+            sub_invocation_count: entry.root_invocation.sub_invocations.len(),
         }
     }
 }

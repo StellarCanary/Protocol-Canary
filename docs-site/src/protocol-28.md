@@ -1,10 +1,12 @@
 # Protocol 28
 
-Protocol 28 is the only protocol version Protocol Canary currently
-supports. This page describes exactly what the currently implemented
+Protocol 28 is the released, live-verified protocol fixture pack Protocol
+Canary supports. This page describes exactly what the currently implemented
 Protocol 28 checks verify, using the real fixture pack in
 [`ProtocolCanary-Fixtures/protocol-28`](https://github.com/StellarCanary/ProtocolCanary-Fixtures/tree/main/protocol-28)
-— and, just as importantly, what they do not.
+— and, just as importantly, what they do not. For Protocol 30's
+CAP-84/CAP-87/CAP-88 offline and local conformance, see
+[Protocol 30](./protocol-30.md).
 
 Protocol 28 is implemented in Stellar Core 28.0.0, Stellar RPC 28.0.0, and
 the official `stellar-xdr` 28.0.0 crate. Among its changes, three CAPs are

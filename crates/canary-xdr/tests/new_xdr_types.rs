@@ -19,13 +19,12 @@ use canary_core::{
 use canary_fixtures::parse_fixture_str;
 use canary_xdr::{
     decode, decode_account_entry, decode_asset, decode_claimable_balance_entry,
-    decode_config_setting_entry, decode_data_entry, decode_ledger_key,
-    decode_liquidity_pool_entry, decode_muxed_account, decode_offer_entry, decode_signer_key,
-    decode_trust_line_entry, decode_ttl_entry, encode, encode_account_entry, encode_asset,
-    encode_claimable_balance_entry, encode_config_setting_entry, encode_data_entry,
-    encode_ledger_key, encode_liquidity_pool_entry, encode_muxed_account, encode_offer_entry,
-    encode_signer_key, encode_trust_line_entry, encode_ttl_entry, DecodedValue, DefaultXdrRunner,
-    XdrFixture, XdrRunner, XdrTypeName,
+    decode_config_setting_entry, decode_data_entry, decode_ledger_key, decode_liquidity_pool_entry,
+    decode_muxed_account, decode_offer_entry, decode_signer_key, decode_trust_line_entry,
+    decode_ttl_entry, encode, encode_account_entry, encode_asset, encode_claimable_balance_entry,
+    encode_config_setting_entry, encode_data_entry, encode_ledger_key, encode_liquidity_pool_entry,
+    encode_muxed_account, encode_offer_entry, encode_signer_key, encode_trust_line_entry,
+    encode_ttl_entry, DecodedValue, DefaultXdrRunner, XdrFixture, XdrRunner, XdrTypeName,
 };
 use stellar_xdr::{
     AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
@@ -315,7 +314,7 @@ fn malformed_xdr_is_rejected_for_every_new_type() {
         ),
         (
             XdrTypeName::LedgerKey,
-            DecodedValue::LedgerKey(Box::new(LedgerKey::default())),
+            DecodedValue::LedgerKey(Box::default()),
         ),
     ];
 

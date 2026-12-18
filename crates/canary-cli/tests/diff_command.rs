@@ -184,7 +184,11 @@ fn diff_output_to_an_unusable_path_exits_two() {
         ],
     );
     assert_eq!(exit_code(&output), 2);
-    assert!(stderr(&output).contains("error: "), "got: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("error: "),
+        "got: {}",
+        stderr(&output)
+    );
 }
 
 #[test]

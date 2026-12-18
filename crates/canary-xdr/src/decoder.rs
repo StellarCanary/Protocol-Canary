@@ -10,8 +10,9 @@ use std::fmt;
 
 use stellar_xdr::{
     AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
-    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry, MuxedAccount,
-    OfferEntry, ReadXdr, SignerKey, StellarValue, TransactionEnvelope, TrustLineEntry, TtlEntry,
+    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry,
+    MuxedAccount, OfferEntry, ReadXdr, SignerKey, StellarValue, TransactionEnvelope,
+    TrustLineEntry, TtlEntry,
 };
 
 /// A type name a fixture can name in its `type` field.

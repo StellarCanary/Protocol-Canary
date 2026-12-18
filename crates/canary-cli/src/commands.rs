@@ -1476,9 +1476,8 @@ fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
     // code. `--output` also writes the same bytes to a file, atomically.
     let rendered = comparison.to_json();
     if let Some(path) = &args.output {
-        write_report_file(path, &rendered).map_err(|err| {
-            DiffCommandError::new(ExitCode::ConfigurationError, err.to_string())
-        })?;
+        write_report_file(path, &rendered)
+            .map_err(|err| DiffCommandError::new(ExitCode::ConfigurationError, err.to_string()))?;
     }
     println!("{rendered}");
 

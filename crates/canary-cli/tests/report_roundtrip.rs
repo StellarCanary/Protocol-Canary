@@ -154,16 +154,21 @@ fn report_output_writes_the_rendered_report_atomically() {
     assert_eq!(check_output.status.code(), Some(0));
     dir.write("result.json", &stdout(&check_output));
 
-    let report_output = run_in(
-        &dir.path,
-        &["report", "result.json", "--output", "out.md"],
+    let report_output = run_in(&dir.path, &["report", "result.json", "--output", "out.md"]);
+    assert_eq!(
+        report_output.status.code(),
+        Some(0),
+        "{}",
+        stderr(&report_output)
     );
-    assert_eq!(report_output.status.code(), Some(0), "{}", stderr(&report_output));
 
     let written = std::fs::read_to_string(dir.path.join("out.md"))
         .expect("--output must create the report file");
     assert_eq!(written, stdout(&report_output));
-    assert!(!dir.path.join("out.md.tmp").exists(), "no temp file may remain");
+    assert!(
+        !dir.path.join("out.md.tmp").exists(),
+        "no temp file may remain"
+    );
 }
 
 #[test]

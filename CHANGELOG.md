@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `stellar-canary inspect --format json` reports `config.path` for an explicit
+  `--config` that contains `..` but stays inside the project root, such as
+  `./sub/../.stellar-canary.toml`. It was `null`. A file outside the root is
+  still `null` (#959).
+- A fixture path outside the fixtures directory is reported by its file name
+  alone in `stellar-canary fixtures --format json`, as documented, and no
+  longer with its leading directories (#956).
+
 ## [0.3.0] - 2026-11-03
 
 ### Added

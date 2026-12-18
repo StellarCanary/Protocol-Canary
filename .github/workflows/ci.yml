@@ -109,6 +109,10 @@ jobs:
             expected_skipped_id: ""
           # Protocol 30's offline CAP-84/CAP-88 XDR vectors. The RPC identity
           # fixture must stay in the report's skipped array because RPC is off.
+          # expected_xdr_ids is an exact set and min_xdr must equal its size
+          # (tests/test_canonical_pack_report.py enforces both). Add an ID only
+          # after its fixture PR has merged into ProtocolCanary-Fixtures main,
+          # and raise min_xdr in the same change.
           - pack: Fixtures main Protocol 30 offline XDR
             ref: main
             pack_dir: protocol-30

@@ -519,4 +519,115 @@ mod tests {
             "raw-ledger-access"
         );
     }
+
+    #[test]
+    fn a_found_config_file_carries_its_path_and_effective_settings() {
+        let mut document = example();
+        document.config = InspectConfig {
+            found: true,
+            path: Some("config/.stellar-canary.toml".to_string()),
+            version: 1,
+            protocol: 27,
+            project_type: "rpc-consumer".to_string(),
+            tests: InspectTests {
+                xdr: false,
+                rpc: true,
+                soroban: false,
+            },
+            policy: InspectPolicy {
+                warnings_are_failures: true,
+            },
+        };
+
+        let value: serde_json::Value = serde_json::from_str(&render(&document)).unwrap();
+        assert_eq!(
+            value["config"],
+            serde_json::json!({
+                "found": true,
+                "path": "config/.stellar-canary.toml",
+                "version": 1,
+                "protocol": 27,
+                "projectType": "rpc-consumer",
+                "tests": { "xdr": false, "rpc": true, "soroban": false },
+                "policy": { "warningsAreFailures": true }
+            })
+        );
+    }
+
+    #[test]
+    fn a_found_config_file_outside_the_root_has_a_null_path() {
+        let mut document = example();
+        document.config.found = true;
+        document.config.path = None;
+
+        let value: serde_json::Value = serde_json::from_str(&render(&document)).unwrap();
+        let config = value["config"].as_object().unwrap();
+        assert_eq!(config["found"], true);
+        // `null`, not omitted: the key itself must be there.
+        assert_eq!(config.get("path"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn a_configured_project_type_keeps_the_detected_one_beside_it() {
+        let mut document = example();
+        document.project.project_type = "rpc-consumer".to_string();
+        document.project.type_source = "config".to_string();
+        document.project.detection.project_type = InspectProjectTypeEvidence {
+            value: "rpc-consumer".to_string(),
+            source: "config".to_string(),
+            detected_value: Some("soroban".to_string()),
+        };
+
+        let value: serde_json::Value = serde_json::from_str(&render(&document)).unwrap();
+        assert_eq!(value["project"]["type"], "rpc-consumer");
+        assert_eq!(value["project"]["typeSource"], "config");
+        assert_eq!(value["project"]["detectedType"], "soroban");
+        assert_eq!(
+            value["project"]["detection"]["projectType"],
+            serde_json::json!({
+                "value": "rpc-consumer",
+                "source": "config",
+                "detectedValue": "soroban"
+            })
+        );
+    }
+
+    #[test]
+    fn a_detected_project_type_omits_the_detected_value() {
+        let value: serde_json::Value = serde_json::from_str(&render(&example())).unwrap();
+        assert_eq!(
+            value["project"]["detection"]["projectType"],
+            serde_json::json!({ "value": "soroban", "source": "detected" })
+        );
+    }
+
+    #[test]
+    fn diagnostics_are_rendered_in_order_with_their_code_and_detail() {
+        let mut document = example();
+        document.project.detection.diagnostics = vec![
+            InspectDiagnostic {
+                code: "manifest-unparseable".to_string(),
+                detail: "package.json: expected `,` or `}`\nat \"line 3\"".to_string(),
+            },
+            InspectDiagnostic {
+                code: "manifest-too-large".to_string(),
+                detail: "Cargo.toml was not read".to_string(),
+            },
+        ];
+
+        let value: serde_json::Value = serde_json::from_str(&render(&document)).unwrap();
+        assert_eq!(
+            value["project"]["detection"]["diagnostics"],
+            serde_json::json!([
+                {
+                    "code": "manifest-unparseable",
+                    "detail": "package.json: expected `,` or `}`\nat \"line 3\""
+                },
+                {
+                    "code": "manifest-too-large",
+                    "detail": "Cargo.toml was not read"
+                }
+            ])
+        );
+    }
 }

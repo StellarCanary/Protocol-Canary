@@ -716,10 +716,13 @@ fn read_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
             format!("{manifest_relative} is larger than {MAX_MANIFEST_BYTES} bytes"),
         ),
         Ok(Some(text)) => match parse_cargo_manifest(&text) {
-            Some(manifest) => scan.members.push(WorkspaceMember {
-                path: member.to_string(),
-                manifest,
-            }),
+            Some(mut manifest) => {
+                manifest.source_file = manifest_relative.clone();
+                scan.members.push(WorkspaceMember {
+                    path: member.to_string(),
+                    manifest,
+                })
+            }
             None => push(
                 &mut scan.diagnostics,
                 DiagnosticCode::ManifestUnparseable,
@@ -753,7 +756,10 @@ fn read_package_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
                 dependency_names.dedup();
                 scan.members.push(WorkspaceMember {
                     path: member.to_string(),
-                    manifest: ProjectManifest { dependency_names },
+                    manifest: ProjectManifest {
+                        dependency_names,
+                        source_file: manifest_relative.clone(),
+                    },
                 });
             }
             None => push(

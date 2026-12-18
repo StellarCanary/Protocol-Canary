@@ -22,7 +22,7 @@ use crate::cli::{
     CacheClearArgs, CheckArgs, Cli, CompletionsArgs, ConfigValidateArgs, DiffArgs, FixturesArgs,
     FixturesFormat, InspectArgs, InspectFormat, LockArgs, LockVerifyArgs, OutputFormat, ReportArgs,
 };
-use crate::error::{hint_for, print_error};
+use crate::error::{hint_for, no_color_from_env, print_error, strip_ansi_sequences};
 use crate::fixtures_json;
 use crate::inspect_json;
 use crate::network::{default_rpc_url, parse_network_name, resolve_passphrase};
@@ -30,6 +30,19 @@ use crate::network::{default_rpc_url, parse_network_name, resolve_passphrase};
 use canary_config::LockError;
 
 const CACHE_DIR_NAME: &str = ".stellar-canary-cache";
+
+/// Drops ANSI escape sequences from `text` when colour is off for this
+/// run — a non-empty `NO_COLOR`, which `main` also sets when `--no-color`
+/// was given (issue #925). Applied to terminal-format reports and to
+/// hand-printed error lines; JSON/Markdown/JUnit output is data and is
+/// never rewritten.
+fn plain_if_no_color(text: String) -> String {
+    if no_color_from_env() {
+        strip_ansi_sequences(&text)
+    } else {
+        text
+    }
+}
 
 /// The Git commit this binary was built from, captured by `build.rs`, or
 /// `None` when the build had no usable Git history.
@@ -356,6 +369,7 @@ async fn run_check_inner(args: CheckArgs) -> Result<ExitCode, CanaryError> {
         // its attempt number and duration; the endpoint URL is scrubbed
         // inside the client, so credentials never reach the log.
         let client = HttpRpcClient::new(rpc_url.clone())
+            .with_timeout(std::time::Duration::from_secs(args.rpc_timeout))
             .with_verbose(args.verbose)
             .with_retry_policy(RetryPolicy::from_retries(
                 args.rpc_max_retries,
@@ -536,6 +550,12 @@ async fn run_check_inner(args: CheckArgs) -> Result<ExitCode, CanaryError> {
             OutputFormat::Markdown => MarkdownReporter::render(&report_input),
             OutputFormat::JUnit => JUnitReporter::render(&report_input),
         }
+    };
+    // `--no-color` / `NO_COLOR`: terminal output carries no ANSI escapes.
+    let rendered = if format == OutputFormat::Terminal {
+        plain_if_no_color(rendered)
+    } else {
+        rendered
     };
 
     // `--output` writes the report *as well as* printing it, so shell
@@ -1373,6 +1393,11 @@ fn run_report_inner(args: ReportArgs) -> Result<ExitCode, CanaryError> {
         OutputFormat::Markdown => MarkdownReporter::render(&report_input),
         OutputFormat::JUnit => JUnitReporter::render(&report_input),
     };
+    let rendered = if args.format == OutputFormat::Terminal {
+        plain_if_no_color(rendered)
+    } else {
+        rendered
+    };
     if let Some(path) = &args.output {
         write_report_file(path, &rendered)?;
     }
@@ -1412,10 +1437,11 @@ pub fn run_diff(args: DiffArgs) -> ExitCode {
     match run_diff_inner(args) {
         Ok(exit_code) => exit_code,
         Err(err) => {
-            match hint_for(&err.message) {
-                Some(hint) => eprintln!("error: {}\nHint: {hint}", err.message),
-                None => eprintln!("error: {}", err.message),
-            }
+            let rendered = match hint_for(&err.message) {
+                Some(hint) => format!("error: {}\nHint: {hint}", err.message),
+                None => format!("error: {}", err.message),
+            };
+            eprintln!("{}", plain_if_no_color(rendered));
             err.exit_code
         }
     }
@@ -1492,13 +1518,15 @@ fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
 /// `args` holds the parsed `lock` flags. [`LockArgs::command`] must be
 /// `None`: `lock verify` is dispatched to [`run_lock_verify`] instead.
 /// [`LockArgs::protocol`] overrides the protocol in [`LockArgs::config`]
-/// (or `.stellar-canary.toml` in the current directory), and
+/// (or `.stellar-canary.toml` in the project root), and
 /// [`LockArgs::fixtures_dir`] is the fixture pack whose canonical digest is
-/// pinned.
+/// pinned, resolved through the same cascade as every other command
+/// (flag, then configured `fixtures_dir`, then the default) against
+/// [`LockArgs::project_root`] when one is given.
 ///
 /// The command is local: it loads and validates the fixture pack, computes
-/// its `canary-pack-v1` digest, and writes a lockfile in the current
-/// directory recording that digest, the protocol and the tool version. It
+/// its `canary-pack-v1` digest, and writes a lockfile at the project root
+/// recording that digest, the protocol and the tool version. It
 /// prints the path, lock version, protocol and digest to stdout, but runs no
 /// fixture, writes no report and opens no network socket.
 ///
@@ -1520,27 +1548,40 @@ pub fn run_lock(args: LockArgs) -> ExitCode {
 }
 
 fn run_lock_inner(args: LockArgs) -> Result<ExitCode, CanaryError> {
-    let root = std::env::current_dir()
-        .map_err(|e| CanaryError::Internal(format!("failed to read current directory: {e}")))?;
+    let project_root = ProjectRoot::resolve(args.project_root.as_deref())?;
+    let root = project_root.path.clone();
 
     let config = match &args.config {
-        Some(path) => canary_config::load(path)?,
+        Some(path) => canary_config::load(&project_root.resolve_input(path))?,
         None => canary_config::load_from_root(&root)?.unwrap_or_default(),
     };
     let protocol = validated_protocol_flag(args.protocol)?.unwrap_or(config.protocol);
 
+    // `--fixtures-dir` overrides the configured `fixtures_dir`, which
+    // overrides the built-in default (`fixtures`, issue #474) — the same
+    // cascade `lock verify`, `check` and `fixtures` resolve, so the pack
+    // that is pinned is the pack the configuration names.
+    let settings = canary_config::resolve_settings(
+        &config,
+        canary_config::CliOverrides {
+            fixtures_dir: args.fixtures_dir.clone(),
+            ..canary_config::CliOverrides::default()
+        },
+    );
+    let fixtures_dir = project_root.resolve_input(&settings.fixtures_dir);
+
     // Fully resolve and validate the fixture pack *before* touching the
     // lockfile: an unreachable or invalid fixture directory must report
     // a clear error without leaving a partial lockfile behind.
-    if !args.fixtures_dir.is_dir() {
+    if !fixtures_dir.is_dir() {
         return Err(CanaryError::Configuration(format!(
             "fixtures directory {} does not exist or is not a directory",
-            args.fixtures_dir.display()
+            fixtures_dir.display()
         )));
     }
-    let loaded_fixtures = canary_fixtures::load_directory(&args.fixtures_dir)?;
+    let loaded_fixtures = canary_fixtures::load_directory(&fixtures_dir)?;
     canary_fixtures::validate(&loaded_fixtures)?;
-    let digest = canary_fixtures::pack_digest(&args.fixtures_dir).map_err(|e| {
+    let digest = canary_fixtures::pack_digest(&fixtures_dir).map_err(|e| {
         CanaryError::Configuration(format!("failed to digest the fixture pack: {e}"))
     })?;
 
@@ -1969,7 +2010,7 @@ pub fn run_lock_verify(args: LockVerifyArgs) -> ExitCode {
             ExitCode::Pass
         }
         LockVerifyOutcome::Unverified(message) => {
-            eprintln!("error: {message}");
+            eprintln!("{}", plain_if_no_color(format!("error: {message}")));
             ExitCode::CompatibilityFailure
         }
     }
@@ -2110,7 +2151,7 @@ pub fn run_config_validate(args: ConfigValidateArgs) -> ExitCode {
             ExitCode::Pass
         }
         ConfigValidation::Invalid(message) => {
-            eprintln!("error: {message}");
+            eprintln!("{}", plain_if_no_color(format!("error: {message}")));
             ExitCode::CompatibilityFailure
         }
         ConfigValidation::Blocked(err) => {

@@ -30,6 +30,15 @@ use canary_core::Surface;
 /// process with status 2 before a `Cli` is ever constructed, so any `Cli`
 /// value that exists represents a successfully parsed invocation.
 pub struct Cli {
+    /// Disable ANSI colour in terminal and error output. The flag is
+    /// global: it may be given before or after the subcommand
+    /// (`stellar-canary --no-color check` and
+    /// `stellar-canary check --no-color` are the same). A non-empty
+    /// `NO_COLOR` environment variable has the same effect, per the
+    /// convention at <https://no-color.org>.
+    #[arg(long = "no-color", global = true)]
+    pub no_color: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -722,6 +731,7 @@ pub struct DiffArgs {
 /// ```text
 /// stellar-canary lock
 /// stellar-canary lock --protocol 29 --fixtures-dir fixtures
+/// stellar-canary lock --project-root path/to/project
 /// stellar-canary lock verify
 /// ```
 pub struct LockArgs {
@@ -733,9 +743,17 @@ pub struct LockArgs {
     #[arg(long)]
     pub protocol: Option<u32>,
 
-    /// Directory containing fixture files.
-    #[arg(long = "fixtures-dir", default_value = "fixtures")]
-    pub fixtures_dir: PathBuf,
+    /// Directory to treat as the project root (default: the current
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it, and the lockfile is written there. The root
+    /// is never searched for in parent directories.
+    #[arg(long = "project-root", value_name = "PATH")]
+    pub project_root: Option<PathBuf>,
+
+    /// Directory containing fixture files (overrides `fixtures_dir` in
+    /// .stellar-canary.toml; default: fixtures).
+    #[arg(long = "fixtures-dir", value_name = "PATH")]
+    pub fixtures_dir: Option<PathBuf>,
 
     /// Path to a configuration file (default: .stellar-canary.toml in the
     /// project root).
@@ -1238,8 +1256,8 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("validate"), "the help lists it: {text}");
         assert!(
-            text.contains("config <COMMAND>"),
-            "the usage line names the group: {text}"
+            text.contains("config [OPTIONS] <COMMAND>"),
+            "the usage line names the group (with the global --no-color option): {text}"
         );
     }
 
@@ -1327,6 +1345,47 @@ mod tests {
             .map(|shell| shell.to_possible_value().unwrap().get_name().to_string())
             .collect();
         assert_eq!(names, ["bash", "zsh", "fish", "powershell"]);
+    }
+
+    #[test]
+    fn no_color_flag_defaults_to_false_and_is_global() {
+        // Absent on a plain invocation.
+        assert!(!Cli::parse_from(["stellar-canary", "check"]).no_color);
+        // Before the subcommand.
+        assert!(Cli::parse_from(["stellar-canary", "--no-color", "check"]).no_color);
+        // After the subcommand (global args propagate).
+        assert!(Cli::parse_from(["stellar-canary", "check", "--no-color"]).no_color);
+        // And on an unrelated subcommand.
+        assert!(Cli::parse_from(["stellar-canary", "inspect", "--no-color"]).no_color);
+    }
+
+    #[test]
+    fn lock_flag_defaults_to_none_and_uses_the_config_cascade() {
+        let cli = Cli::parse_from(["stellar-canary", "lock"]);
+        if let Command::Lock(args) = cli.command {
+            assert_eq!(args.project_root, None);
+            assert_eq!(
+                args.fixtures_dir, None,
+                "no built-in default: the configured fixtures_dir applies"
+            );
+        } else {
+            panic!("Expected Lock command");
+        }
+
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "lock",
+            "--project-root",
+            "member",
+            "--fixtures-dir",
+            "custom-fixtures",
+        ]);
+        if let Command::Lock(args) = cli.command {
+            assert_eq!(args.project_root, Some(PathBuf::from("member")));
+            assert_eq!(args.fixtures_dir, Some(PathBuf::from("custom-fixtures")));
+        } else {
+            panic!("Expected Lock command");
+        }
     }
 
     #[test]

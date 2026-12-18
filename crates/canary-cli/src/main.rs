@@ -13,7 +13,17 @@ use cli::{CacheArgs, Cli, Command, ConfigArgs, LockCommand};
 
 #[tokio::main]
 async fn main() {
+    // clap is built without its `color` feature, so help and usage
+    // errors are always plain; `--no-color` governs this binary's own
+    // terminal reports and error printing below.
     let cli = Cli::parse();
+
+    // `--no-color` is translated into the environment it mirrors, so
+    // every later colour decision — terminal reports and error printing
+    // alike — sees one source of truth.
+    if cli.no_color {
+        std::env::set_var("NO_COLOR", "1");
+    }
 
     let exit_code = match cli.command {
         Command::Check(args) => commands::run_check(args).await,

@@ -253,6 +253,116 @@ fn a_zero_protocol_is_rejected_before_anything_is_written() {
     assert!(!lockfile_path(&project).exists());
 }
 
+/// Issue #924: `lock` resolves `fixtures_dir` through the same cascade
+/// as every other command (flag, then `.stellar-canary.toml`, then the
+/// default) instead of always using a literal `fixtures` directory.
+#[test]
+fn lock_honours_the_configured_fixtures_dir() {
+    let project = TempProject::new("lock-config-fixtures-dir");
+    project.write("custom-fixtures/p28-xdr-lock-001.toml", VALID_FIXTURE);
+    project.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 28\nfixtures_dir = \"custom-fixtures\"\n\n[tests]\nxdr = true\n",
+    );
+
+    let output = run_in(&project.path, &["lock"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(read_lockfile(&project).contains("protocol = 28"));
+}
+
+/// Issue #924: with `--project-root`, the configuration at that root is
+/// read (including its `fixtures_dir` and `protocol`), relative paths
+/// resolve against it, and the lockfile is written there — not in the
+/// directory the command was run from.
+#[test]
+fn lock_with_project_root_honours_the_config_at_that_root() {
+    let project = TempProject::new("lock-project-root");
+    project.write("custom-fixtures/p28-xdr-lock-001.toml", VALID_FIXTURE);
+    project.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 27\nfixtures_dir = \"custom-fixtures\"\n\n[tests]\nxdr = true\n",
+    );
+    let elsewhere = TempProject::new("lock-project-root-cwd");
+    let root_arg = project.path.to_string_lossy().into_owned();
+
+    let output = run_in(&elsewhere.path, &["lock", "--project-root", &root_arg]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let contents = read_lockfile(&project);
+    assert!(
+        contents.contains("protocol = 27"),
+        "the configured protocol at the project root is pinned, got:\n{contents}"
+    );
+    assert!(
+        !elsewhere.path.join(LOCK_FILE).exists(),
+        "the lockfile belongs at the project root, not the working directory"
+    );
+}
+
+/// Issue #924: an explicit `--fixtures-dir` still wins over the
+/// configured directory, and a relative value is resolved against
+/// `--project-root`.
+#[test]
+fn lock_fixtures_dir_flag_overrides_the_configuration() {
+    let project = TempProject::new("lock-flag-overrides-config");
+    project.write("fixtures/p28-xdr-lock-001.toml", VALID_FIXTURE);
+    // The configured directory does not exist: only the flag's directory
+    // can satisfy this run.
+    project.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 28\nfixtures_dir = \"missing-fixtures\"\n\n[tests]\nxdr = true\n",
+    );
+    let elsewhere = TempProject::new("lock-flag-cwd");
+    let root_arg = project.path.to_string_lossy().into_owned();
+
+    let output = run_in(
+        &elsewhere.path,
+        &[
+            "lock",
+            "--project-root",
+            &root_arg,
+            "--fixtures-dir",
+            "fixtures",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(lockfile_path(&project).exists());
+}
+
+/// Issue #924: without a flag or a configured directory, `lock` keeps
+/// the built-in `fixtures` default — resolved at the project root.
+#[test]
+fn lock_with_project_root_defaults_to_the_fixtures_directory() {
+    let project = TempProject::new("lock-project-root-default");
+    project.write("fixtures/p28-xdr-lock-001.toml", VALID_FIXTURE);
+    let elsewhere = TempProject::new("lock-project-root-default-cwd");
+    let root_arg = project.path.to_string_lossy().into_owned();
+
+    let output = run_in(&elsewhere.path, &["lock", "--project-root", &root_arg]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(lockfile_path(&project).exists());
+    assert!(!elsewhere.path.join(LOCK_FILE).exists());
+}
+
+/// Issue #924: a `--project-root` that does not exist is a configuration
+/// error (exit 2), like every other command, and writes nothing.
+#[test]
+fn lock_with_a_missing_project_root_fails_without_writing() {
+    let project = TempProject::new("lock-missing-root");
+    project.write("fixtures/p28-xdr-lock-001.toml", VALID_FIXTURE);
+    let missing = project.path.join("no-such-directory");
+    let missing_arg = missing.to_string_lossy().into_owned();
+
+    let output = run_in(&project.path, &["lock", "--project-root", &missing_arg]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("--project-root") && message.contains("does not exist"),
+        "the error must name the bad root, got: {message}"
+    );
+    assert!(!lockfile_path(&project).exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn lock_fails_when_destination_is_unwritable() {

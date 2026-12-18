@@ -15,11 +15,22 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
+      --no-color                     Disable ANSI colour in terminal and error output
       --protocol <PROTOCOL>          Target protocol version (overrides configuration)
-      --fixtures-dir <FIXTURES_DIR>  Directory containing fixture files [default: fixtures]
+      --project-root <PATH>          Directory to treat as the project root (default: the current directory)
+      --fixtures-dir <PATH>          Directory containing fixture files (overrides `fixtures_dir` in .stellar-canary.toml; default: fixtures)
       --config <CONFIG>              Path to a configuration file (default: .stellar-canary.toml in the project root)
   -h, --help                         Print help
 ```
+
+`--project-root <PATH>` works exactly as on the other commands: the
+configuration at that root is read, relative `--config` and
+`--fixtures-dir` paths resolve against it, and the lockfile is
+written there. Like `check` and `lock verify`, `lock` resolves the
+fixture directory through the cascade — `--fixtures-dir` flag, then
+`fixtures_dir` in `.stellar-canary.toml`, then the built-in default
+`fixtures` — so the pack that gets pinned is the pack the
+configuration names.
 
 ## The lockfile
 

@@ -505,4 +505,71 @@ mod tests {
         let root = path_of(&["project", "fixtures"]);
         assert_eq!(relative_path(&root, &root), "fixtures");
     }
+
+    #[test]
+    fn source_reference_is_emitted_when_present_and_omitted_when_none() {
+        let mut with_reference = fixture("p28-xdr-1", 28, Surface::Xdr, false);
+        with_reference.metadata.source_reference = Some("CAP-0083".to_string());
+        let without_reference = fixture("p28-xdr-2", 28, Surface::Xdr, false);
+
+        let inventory = build(
+            28,
+            true,
+            Path::new("fixtures"),
+            &[with_reference, without_reference],
+        );
+        let value: serde_json::Value = serde_json::from_str(&render(&inventory)).unwrap();
+
+        assert_eq!(value["fixtures"][0]["sourceReference"], "CAP-0083");
+        // Omitted altogether, not serialized as `null`.
+        assert!(value["fixtures"][1].get("sourceReference").is_none());
+    }
+
+    #[test]
+    fn other_protocols_tallies_each_non_target_protocol_deterministically() {
+        let load = |specs: &[(&str, u32)]| -> Vec<LoadedFixture> {
+            specs
+                .iter()
+                .map(|&(id, protocol)| fixture(id, protocol, Surface::Xdr, false))
+                .collect()
+        };
+        let mut specs = [
+            ("p29-a", 29),
+            ("p27-a", 27),
+            ("p28-a", 28),
+            ("p100-a", 100),
+            ("p27-b", 27),
+            ("p29-b", 29),
+            ("p27-c", 27),
+        ];
+        let inventory = build(28, true, Path::new("fixtures"), &load(&specs));
+        specs.reverse();
+        let reversed = build(28, true, Path::new("fixtures"), &load(&specs));
+
+        let rendered = render(&inventory);
+        assert_eq!(rendered, render(&reversed), "load order must not matter");
+        let value: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(
+            value["otherProtocols"],
+            serde_json::json!({ "27": 3, "29": 2, "100": 1 })
+        );
+        assert_eq!(value["counts"]["total"], 1);
+    }
+
+    #[test]
+    fn a_missing_or_non_string_body_field_is_omitted() {
+        let mut missing = fixture("p28-rpc-1", 28, Surface::Rpc, false);
+        missing.body = toml::Value::Table(toml::map::Map::new());
+        let mut not_a_string = fixture("p28-rpc-2", 28, Surface::Rpc, false);
+        not_a_string.body = toml::Value::Table(toml::map::Map::from_iter([(
+            "method".to_string(),
+            toml::Value::Integer(7),
+        )]));
+
+        let inventory = build(28, true, Path::new("fixtures"), &[missing, not_a_string]);
+        let value: serde_json::Value = serde_json::from_str(&render(&inventory)).unwrap();
+
+        assert!(value["fixtures"][0].get("method").is_none());
+        assert!(value["fixtures"][1].get("method").is_none());
+    }
 }

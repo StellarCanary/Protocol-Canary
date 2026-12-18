@@ -39,6 +39,9 @@
    * capabilities). It is a second file the user picks in this tab; it is
    * never fetched and never required for a report to be shown. */
   var currentInventory = null;
+  /* Counts inventory picks and clears, so a read that finishes late cannot
+   * bring back a file that was since cleared or replaced. */
+  var inventoryPick = 0;
 
   /* Readiness grouping of the results list (E-085): a passed check is
    * Ready, a warned or failed one needs Attention Required, and an
@@ -501,6 +504,8 @@
   }
 
   function loadInventory(file) {
+    var pick = ++inventoryPick;
+    el("inventory-clear").hidden = false;
     var problem = V.checkSize(file.size);
     if (problem) {
       currentInventory = null;
@@ -508,6 +513,7 @@
       return;
     }
     file.text().then(function (text) {
+      if (pick !== inventoryPick) return;
       var parsed = V.parseInventory(text);
       if (parsed.ok) {
         currentInventory = parsed.inventory;
@@ -520,6 +526,7 @@
         setInventoryStatus("Inventory not loaded: " + parsed.reason + ".");
       }
     }, function () {
+      if (pick !== inventoryPick) return;
       currentInventory = null;
       setInventoryStatus("Inventory not loaded: the file could not be read.");
     });
@@ -527,6 +534,21 @@
 
   function setInventoryStatus(message) {
     setText("inventory-status", message);
+  }
+
+  /* Empties a file input, so picking the same file again fires `change`,
+   * and keeps keyboard focus next to the control that is about to hide. */
+  function resetPicker(inputId, buttonId) {
+    el(inputId).value = "";
+    el(inputId).focus();
+    el(buttonId).hidden = true;
+  }
+
+  function clearInventory() {
+    inventoryPick++;
+    currentInventory = null;
+    resetPicker("inventory-file", "inventory-clear");
+    setInventoryStatus("Fixture inventory cleared.");
   }
 
   function resetView() {
@@ -539,6 +561,23 @@
     /* A detail dialog left open on a report that is being replaced would
      * otherwise keep showing facts that no longer belong to anything. */
     if (el("fixture-detail").open) el("fixture-detail").close();
+  }
+
+  /* Where the report came from: the Git checkout it ran in and the commit
+   * the tool was built from. Neither block is validated, so a row appears
+   * only for a non-empty string. */
+  function buildContextFacts(list, report) {
+    var git = report.git || {};
+    var run = report.run || {};
+    if (typeof git.branch === "string" && git.branch !== "") {
+      fact(list, "Git branch", git.branch);
+    }
+    if (typeof git.commit === "string" && git.commit !== "") {
+      fact(list, "Git commit", git.commit + (git.isDirty === true ? " (dirty)" : ""));
+    }
+    if (typeof run.toolBuildCommit === "string" && run.toolBuildCommit !== "") {
+      fact(list, "Build commit", run.toolBuildCommit);
+    }
   }
 
   function showReport(report) {
@@ -571,6 +610,7 @@
         (typeof network.observedProtocol === "number" ? ", observed protocol " + network.observedProtocol : ""));
     }
     fact(list, "Tool version", report.toolVersion);
+    buildContextFacts(list, report);
     fact(list, "Executed", String(counts.total));
     fact(list, "Passed", String(counts.passed));
     fact(list, "Warnings", String(counts.warnings));
@@ -623,8 +663,8 @@
    * reports; refusal is never replaced by a comparison that would label an
    * incomparable pair as compared. */
   var sides = {
-    baseline: { report: null, reason: null },
-    current: { report: null, reason: null },
+    baseline: { report: null, reason: null, pick: 0 },
+    current: { report: null, reason: null, pick: 0 },
   };
 
   function describeSide(name, slot) {
@@ -726,15 +766,14 @@
     el("compare-table").hidden = false;
   }
 
-  function refreshComparison() {
+  function refreshComparison(notice) {
     var baseline = sides.baseline;
     var current = sides.current;
     // An unloaded or refused side keeps the old comparison visible but
     // never invents one: the state line says what is missing.
-    setText(
-      "compare-status",
-      [describeSide("Baseline", baseline), describeSide("Current", current)].join(" ")
-    );
+    var lines = [describeSide("Baseline", baseline), describeSide("Current", current)];
+    if (notice) lines.unshift(notice);
+    setText("compare-status", lines.join(" "));
     el("compare-status").hidden = false;
     if (baseline.report === null || current.report === null) {
       hideComparisonPanels();
@@ -750,6 +789,8 @@
 
   function loadSide(slotName, file) {
     var slot = sides[slotName];
+    var pick = ++slot.pick;
+    el(slotName + "-clear").hidden = false;
     var problem = V.checkSize(file.size);
     if (problem) {
       slot.report = null;
@@ -758,6 +799,7 @@
       return;
     }
     file.text().then(function (text) {
+      if (pick !== slot.pick) return;
       var parsed = V.parseReport(text);
       if (parsed.ok) {
         slot.report = parsed.report;
@@ -768,10 +810,20 @@
       }
       refreshComparison();
     }, function () {
+      if (pick !== slot.pick) return;
       slot.report = null;
       slot.reason = "the file could not be read";
       refreshComparison();
     });
+  }
+
+  function clearSide(slotName, notice) {
+    var slot = sides[slotName];
+    slot.pick++;
+    slot.report = null;
+    slot.reason = null;
+    resetPicker(slotName + "-file", slotName + "-clear");
+    refreshComparison(notice);
   }
 
   /* Shared drag-and-drop activation for one drop zone plus its input. */
@@ -900,29 +952,7 @@
       if (event.target === fixtureDialog) fixtureDialog.close();
     });
 
-    var input = el("file");
-    input.addEventListener("change", function () {
-      if (input.files && input.files[0]) loadFile(input.files[0]);
-    });
-
-    var drop = el("drop");
-    ["dragenter", "dragover"].forEach(function (name) {
-      drop.addEventListener(name, function (event) {
-        event.preventDefault();
-        drop.setAttribute("data-active", "true");
-      });
-    });
-    ["dragleave", "drop"].forEach(function (name) {
-      drop.addEventListener(name, function (event) {
-        event.preventDefault();
-        drop.removeAttribute("data-active");
-      });
-    });
-    drop.addEventListener("drop", function (event) {
-      var files = event.dataTransfer && event.dataTransfer.files;
-      if (files && files[0]) loadFile(files[0]);
-    });
-
+    attachFilePicker(el("drop"), el("file"), loadFile);
     attachFilePicker(el("baseline-drop"), el("baseline-file"), function (file) {
       loadSide("baseline", file);
     });
@@ -930,6 +960,14 @@
       loadSide("current", file);
     });
     attachFilePicker(el("inventory-drop"), el("inventory-file"), loadInventory);
+
+    el("inventory-clear").addEventListener("click", clearInventory);
+    el("baseline-clear").addEventListener("click", function () {
+      clearSide("baseline", "Baseline report cleared.");
+    });
+    el("current-clear").addEventListener("click", function () {
+      clearSide("current", "Current report cleared.");
+    });
   }
 
   init();

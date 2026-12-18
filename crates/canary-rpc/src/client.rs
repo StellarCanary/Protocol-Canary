@@ -396,6 +396,18 @@ pub trait RpcClient {
         params: serde_json::Value,
     ) -> impl std::future::Future<Output = Result<serde_json::Value, RpcError>> + Send;
 
+    /// `getTransactions` for the transactions from `start_ledger` onward.
+    ///
+    /// `start_ledger` is a real ledger sequence and must be greater than
+    /// zero: ledger 0 does not exist, so it is rejected with
+    /// [`RpcError::InvalidArgument`] before a request is sent.
+    ///
+    /// `cursor` and `limit` bound the page and are sent nested under
+    /// `pagination` (`pagination.cursor` / `pagination.limit`), matching
+    /// the Stellar RPC `getTransactions` method; `None` for both omits the
+    /// `pagination` object altogether so the endpoint applies its own
+    /// defaults. A `limit` outside the upstream range `1..=200` is also
+    /// [`RpcError::InvalidArgument`].
     fn get_transactions(
         &self,
         start_ledger: u32,
@@ -996,6 +1008,13 @@ fn json_kind(value: &serde_json::Value) -> &'static str {
 /// endpoint will accept.
 const MAX_GET_LEDGERS_LIMIT: u32 = 200;
 
+/// The largest `pagination.limit` `getTransactions` accepts upstream.
+///
+/// This is the documented `getTransactions` maximum; like
+/// [`MAX_GET_LEDGERS_LIMIT`] it only keeps a caller of the typed method
+/// within what the endpoint will accept.
+const MAX_GET_TRANSACTIONS_LIMIT: u32 = 200;
+
 /// The largest number of keys `getLedgerEntries` accepts upstream.
 ///
 /// The fixture engine's own bound on `[request] keys` is lower (see
@@ -1060,6 +1079,50 @@ fn get_ledgers_params(
     let mut params = json!({ "startLedger": start_ledger });
     if let Some(limit) = limit {
         params["pagination"] = json!({ "limit": limit });
+    }
+    Ok(params)
+}
+
+/// Builds the `getTransactions` params object, rejecting arguments the
+/// method cannot accept before anything is sent.
+///
+/// `start_ledger` must be a real ledger sequence, so `0` is an argument
+/// error rather than a round trip (see [`get_ledgers_params`]). `cursor`
+/// and `limit` are nested under `pagination`, matching the Stellar RPC
+/// `getTransactions` parameters; when both are `None` the `pagination`
+/// object is omitted altogether so the endpoint applies its own defaults.
+fn get_transactions_params(
+    start_ledger: u32,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<serde_json::Value, RpcError> {
+    let invalid = |reason: String| RpcError::InvalidArgument {
+        method: "getTransactions".to_string(),
+        reason,
+    };
+    if start_ledger == 0 {
+        return Err(invalid(
+            "startLedger must be greater than 0 (ledger sequences start at 1)".to_string(),
+        ));
+    }
+    if let Some(limit) = limit {
+        if !(1..=MAX_GET_TRANSACTIONS_LIMIT).contains(&limit) {
+            return Err(invalid(format!(
+                "pagination.limit {limit} is outside 1..={MAX_GET_TRANSACTIONS_LIMIT}"
+            )));
+        }
+    }
+
+    let mut params = json!({ "startLedger": start_ledger });
+    let mut pagination = serde_json::Map::new();
+    if let Some(cursor) = cursor {
+        pagination.insert("cursor".to_string(), json!(cursor));
+    }
+    if let Some(limit) = limit {
+        pagination.insert("limit".to_string(), json!(limit));
+    }
+    if !pagination.is_empty() {
+        params["pagination"] = serde_json::Value::Object(pagination);
     }
     Ok(params)
 }
@@ -1294,16 +1357,11 @@ impl RpcClient for HttpRpcClient {
         cursor: Option<&str>,
         limit: Option<u32>,
     ) -> Result<GetTransactionsResponse, RpcError> {
-        let mut params = json!({
-            "startLedger": start_ledger,
-        });
-        if let Some(c) = cursor {
-            params["cursor"] = json!(c);
-        }
-        if let Some(l) = limit {
-            params["limit"] = json!(l);
-        }
-        self.call("getTransactions", params).await
+        self.call(
+            "getTransactions",
+            get_transactions_params(start_ledger, cursor, limit)?,
+        )
+        .await
     }
 
     async fn get_transaction(&self, hash: &str) -> Result<GetTransactionResponse, RpcError> {
@@ -1880,6 +1938,15 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
+            .and(wiremock::matchers::body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getTransactions",
+                "params": {
+                    "startLedger": 100,
+                    "pagination": { "cursor": "cursor-123", "limit": 10 }
+                }
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -1907,6 +1974,156 @@ mod tests {
         assert_eq!(response.transactions[0].ledger, 100);
         assert_eq!(response.transactions[0].status, "SUCCESS");
         assert_eq!(response.cursor, Some("some-cursor".to_string()));
+    }
+
+    /// With neither `cursor` nor `limit`, no `pagination` object is sent at
+    /// all, so the endpoint applies its own defaults (matching `getLedgers`).
+    #[tokio::test]
+    async fn get_transactions_omits_pagination_when_cursor_and_limit_are_none() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(wiremock::matchers::body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getTransactions",
+                "params": { "startLedger": 100 }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "latestLedger": 1000,
+                    "transactions": [],
+                    "cursor": "some-cursor"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = HttpRpcClient::new(server.uri());
+        let response = client.get_transactions(100, None, None).await.expect("ok");
+        assert_eq!(response.latest_ledger, 1000);
+        assert!(response.transactions.is_empty());
+    }
+
+    /// A lone `cursor` (or lone `limit`) still goes under `pagination`, not
+    /// at the top level of `params`.
+    #[tokio::test]
+    async fn get_transactions_nests_a_lone_cursor_or_limit_under_pagination() {
+        for (cursor, limit, pagination) in [
+            (Some("cursor-123"), None, json!({ "cursor": "cursor-123" })),
+            (None, Some(10), json!({ "limit": 10 })),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/"))
+                .and(wiremock::matchers::body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "getTransactions",
+                    "params": {
+                        "startLedger": 100,
+                        "pagination": pagination
+                    }
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "latestLedger": 1000,
+                        "transactions": []
+                    }
+                })))
+                .mount(&server)
+                .await;
+
+            let client = HttpRpcClient::new(server.uri());
+            let response = client
+                .get_transactions(100, cursor, limit)
+                .await
+                .expect("ok");
+            assert_eq!(response.latest_ledger, 1000);
+        }
+    }
+
+    #[tokio::test]
+    async fn get_transactions_rejects_start_ledger_zero_before_sending() {
+        let server = MockServer::start().await;
+        let error = HttpRpcClient::new(server.uri())
+            .get_transactions(0, Some("cursor-123"), Some(10))
+            .await
+            .unwrap_err();
+        match &error {
+            RpcError::InvalidArgument { method, reason } => {
+                assert_eq!(method, "getTransactions");
+                assert!(reason.contains("startLedger"), "{reason}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_transactions_rejects_out_of_range_limit_before_sending() {
+        for limit in [0, 201, u32::MAX] {
+            let server = MockServer::start().await;
+            let error = HttpRpcClient::new(server.uri())
+                .get_transactions(100, None, Some(limit))
+                .await
+                .unwrap_err();
+            match &error {
+                RpcError::InvalidArgument { method, reason } => {
+                    assert_eq!(method, "getTransactions");
+                    assert!(
+                        reason.contains("pagination.limit"),
+                        "limit {limit}: {reason}"
+                    );
+                }
+                other => panic!("limit {limit}: expected InvalidArgument, got {other:?}"),
+            }
+            assert!(
+                server.received_requests().await.unwrap().is_empty(),
+                "limit {limit} must be rejected before a request is sent"
+            );
+        }
+    }
+
+    /// The boundary limits `1` and `200` are inside the accepted range and
+    /// reach the wire under `pagination.limit`.
+    #[tokio::test]
+    async fn get_transactions_accepts_the_boundary_limits() {
+        for limit in [1_u32, 200] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/"))
+                .and(wiremock::matchers::body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "getTransactions",
+                    "params": {
+                        "startLedger": 100,
+                        "pagination": { "limit": limit }
+                    }
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "latestLedger": 1000,
+                        "transactions": []
+                    }
+                })))
+                .mount(&server)
+                .await;
+
+            let client = HttpRpcClient::new(server.uri());
+            let response = client
+                .get_transactions(100, None, Some(limit))
+                .await
+                .expect("boundary limit is accepted");
+            assert_eq!(response.latest_ledger, 1000);
+        }
     }
 
     fn network_info(passphrase: &str, protocol_version: u32) -> NetworkInfo {

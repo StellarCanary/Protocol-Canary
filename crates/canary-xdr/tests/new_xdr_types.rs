@@ -19,17 +19,18 @@ use canary_core::{
 use canary_fixtures::parse_fixture_str;
 use canary_xdr::{
     decode, decode_account_entry, decode_asset, decode_claimable_balance_entry,
-    decode_config_setting_entry, decode_data_entry, decode_liquidity_pool_entry,
-    decode_muxed_account, decode_offer_entry, decode_signer_key, decode_trust_line_entry,
-    decode_ttl_entry, encode, encode_account_entry, encode_asset, encode_claimable_balance_entry,
-    encode_config_setting_entry, encode_data_entry, encode_liquidity_pool_entry,
-    encode_muxed_account, encode_offer_entry, encode_signer_key, encode_trust_line_entry,
-    encode_ttl_entry, DecodedValue, DefaultXdrRunner, XdrFixture, XdrRunner, XdrTypeName,
+    decode_config_setting_entry, decode_data_entry, decode_ledger_key,
+    decode_liquidity_pool_entry, decode_muxed_account, decode_offer_entry, decode_signer_key,
+    decode_trust_line_entry, decode_ttl_entry, encode, encode_account_entry, encode_asset,
+    encode_claimable_balance_entry, encode_config_setting_entry, encode_data_entry,
+    encode_ledger_key, encode_liquidity_pool_entry, encode_muxed_account, encode_offer_entry,
+    encode_signer_key, encode_trust_line_entry, encode_ttl_entry, DecodedValue, DefaultXdrRunner,
+    XdrFixture, XdrRunner, XdrTypeName,
 };
 use stellar_xdr::{
     AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
-    ConfigSettingEntry, DataEntry, Hash, LiquidityPoolEntry, MuxedAccount, MuxedAccountMed25519,
-    OfferEntry, PublicKey, SignerKey, TrustLineEntry, TtlEntry, Uint256,
+    ConfigSettingEntry, DataEntry, Hash, LedgerKey, LiquidityPoolEntry, MuxedAccount,
+    MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TrustLineEntry, TtlEntry, Uint256,
 };
 
 fn assert_generic_roundtrip(type_name: XdrTypeName, value: &DecodedValue) {
@@ -243,8 +244,34 @@ fn asset_muxed_account_and_signer_key_roundtrip_and_match_typed_helpers() {
 }
 
 #[test]
+fn ledger_key_roundtrips_and_matches_typed_helpers() {
+    let key = LedgerKey::Account(stellar_xdr::LedgerKeyAccount {
+        account_id: issuer(5),
+    });
+    let value = DecodedValue::LedgerKey(Box::new(key.clone()));
+    assert_generic_roundtrip(XdrTypeName::LedgerKey, &value);
+    assert_eq!(value.type_name(), XdrTypeName::LedgerKey);
+    assert_eq!(
+        value.to_json().unwrap(),
+        serde_json::to_value(&key).unwrap(),
+        "LedgerKey JSON must match stellar-xdr's representation"
+    );
+    let typed_base64 = encode_ledger_key(&key).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_ledger_key(&typed_base64).unwrap(), key);
+
+    // Truncated and trailing-byte inputs are rejected by the typed helper.
+    let bytes = STANDARD.decode(&typed_base64).unwrap();
+    let truncated = STANDARD.encode(&bytes[..bytes.len() / 2]);
+    assert!(decode_ledger_key(&truncated).is_err());
+    let mut trailing = bytes;
+    trailing.extend_from_slice(&[0, 0, 0, 0]);
+    assert!(decode_ledger_key(&STANDARD.encode(&trailing)).is_err());
+}
+
+#[test]
 fn malformed_xdr_is_rejected_for_every_new_type() {
-    let defaults: [(XdrTypeName, DecodedValue); 11] = [
+    let defaults: [(XdrTypeName, DecodedValue); 12] = [
         (
             XdrTypeName::ConfigSettingEntry,
             DecodedValue::ConfigSettingEntry(ConfigSettingEntry::default()),
@@ -285,6 +312,10 @@ fn malformed_xdr_is_rejected_for_every_new_type() {
         (
             XdrTypeName::SignerKey,
             DecodedValue::SignerKey(SignerKey::default()),
+        ),
+        (
+            XdrTypeName::LedgerKey,
+            DecodedValue::LedgerKey(Box::new(LedgerKey::default())),
         ),
     ];
 

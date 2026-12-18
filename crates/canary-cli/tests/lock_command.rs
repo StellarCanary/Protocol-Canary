@@ -200,6 +200,23 @@ fn an_absent_fixtures_directory_fails_without_writing_a_lockfile() {
 }
 
 #[test]
+fn lock_failures_render_a_hint() {
+    let project = TempProject::new("lock-hint");
+
+    let output = run_in(&project.path, &["lock"]);
+    assert!(!output.status.success());
+    let message = stderr(&output);
+    assert!(
+        message.contains("error: ") && message.contains("Hint: "),
+        "lock failure must print an error line and a hint, got: {message}"
+    );
+    assert!(
+        message.contains("--fixtures-dir"),
+        "the hint must point at --fixtures-dir, got: {message}"
+    );
+}
+
+#[test]
 fn an_invalid_fixture_pack_fails_without_writing_a_lockfile() {
     let project = TempProject::new("lock-invalid-pack");
     // Two fixtures with the same id: `validate` rejects the pack before

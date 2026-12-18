@@ -10,7 +10,7 @@ use std::fmt;
 
 use stellar_xdr::{
     AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
-    LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, LiquidityPoolEntry, MuxedAccount,
+    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry, MuxedAccount,
     OfferEntry, ReadXdr, SignerKey, StellarValue, TransactionEnvelope, TrustLineEntry, TtlEntry,
 };
 
@@ -22,6 +22,7 @@ pub enum XdrTypeName {
     ScVal,
     TransactionEnvelope,
     LedgerEntry,
+    LedgerKey,
     LedgerHeader,
     LedgerCloseMeta,
     ConfigSettingEntry,
@@ -45,6 +46,7 @@ impl fmt::Display for XdrTypeName {
             XdrTypeName::ScVal => f.write_str("ScVal"),
             XdrTypeName::TransactionEnvelope => f.write_str("TransactionEnvelope"),
             XdrTypeName::LedgerEntry => f.write_str("LedgerEntry"),
+            XdrTypeName::LedgerKey => f.write_str("LedgerKey"),
             XdrTypeName::LedgerHeader => f.write_str("LedgerHeader"),
             XdrTypeName::LedgerCloseMeta => f.write_str("LedgerCloseMeta"),
             XdrTypeName::ConfigSettingEntry => f.write_str("ConfigSettingEntry"),
@@ -72,6 +74,7 @@ impl std::str::FromStr for XdrTypeName {
             "ScVal" => Ok(XdrTypeName::ScVal),
             "TransactionEnvelope" => Ok(XdrTypeName::TransactionEnvelope),
             "LedgerEntry" => Ok(XdrTypeName::LedgerEntry),
+            "LedgerKey" => Ok(XdrTypeName::LedgerKey),
             "LedgerHeader" => Ok(XdrTypeName::LedgerHeader),
             "LedgerCloseMeta" => Ok(XdrTypeName::LedgerCloseMeta),
             "ConfigSettingEntry" => Ok(XdrTypeName::ConfigSettingEntry),
@@ -88,7 +91,7 @@ impl std::str::FromStr for XdrTypeName {
             other => Err(format!(
                 "unsupported XDR type name {other:?}: supported types are: StellarValue, \
                  ContractExecutable, ScVal, TransactionEnvelope, LedgerEntry, \
-                 LedgerHeader, LedgerCloseMeta, ConfigSettingEntry, TtlEntry, \
+                 LedgerKey, LedgerHeader, LedgerCloseMeta, ConfigSettingEntry, TtlEntry, \
                  AccountEntry, TrustLineEntry, OfferEntry, DataEntry, \
                  ClaimableBalanceEntry, LiquidityPoolEntry, Asset, MuxedAccount, SignerKey"
             )),
@@ -109,6 +112,9 @@ pub enum DecodedValue {
     /// an entire WASM module) dwarfs the other variants; the indirection
     /// keeps `DecodedValue` small enough to move.
     LedgerEntry(Box<LedgerEntry>),
+    /// Boxed to keep `DecodedValue` compact and consistent with the other
+    /// large ledger types.
+    LedgerKey(Box<LedgerKey>),
     /// Boxed because a full `LedgerHeader` (carrying hashes, skip list, and
     /// consensus values) is significantly larger than the smaller variants;
     /// the indirection keeps `DecodedValue` compact.
@@ -158,6 +164,7 @@ impl DecodedValue {
             DecodedValue::ScVal(_) => XdrTypeName::ScVal,
             DecodedValue::TransactionEnvelope(_) => XdrTypeName::TransactionEnvelope,
             DecodedValue::LedgerEntry(_) => XdrTypeName::LedgerEntry,
+            DecodedValue::LedgerKey(_) => XdrTypeName::LedgerKey,
             DecodedValue::LedgerHeader(_) => XdrTypeName::LedgerHeader,
             DecodedValue::LedgerCloseMeta(_) => XdrTypeName::LedgerCloseMeta,
             DecodedValue::ConfigSettingEntry(_) => XdrTypeName::ConfigSettingEntry,
@@ -194,6 +201,7 @@ impl DecodedValue {
             DecodedValue::ScVal(value) => serde_json::to_value(value),
             DecodedValue::TransactionEnvelope(value) => serde_json::to_value(value),
             DecodedValue::LedgerEntry(value) => serde_json::to_value(value),
+            DecodedValue::LedgerKey(value) => serde_json::to_value(value),
             DecodedValue::LedgerHeader(value) => serde_json::to_value(value),
             DecodedValue::LedgerCloseMeta(value) => serde_json::to_value(value),
             DecodedValue::ConfigSettingEntry(value) => serde_json::to_value(value),
@@ -324,6 +332,16 @@ pub fn decode_transaction_envelope(
 /// `tests/ledger_entry_roundtrip.rs`).
 pub fn decode_ledger_entry(base64_text: &str) -> Result<LedgerEntry, XdrDecodeError> {
     read_xdr_from_base64(XdrTypeName::LedgerEntry, base64_text)
+}
+
+/// Decodes base64 LedgerKey XDR (the key identifying a ledger entry).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `LedgerKey`, or when bytes remain
+/// after the value. Re-encoding the result with
+/// [`crate::encode_ledger_key`] reproduces the input byte for byte.
+pub fn decode_ledger_key(base64_text: &str) -> Result<LedgerKey, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::LedgerKey, base64_text)
 }
 
 /// Decodes base64 LedgerHeader XDR.
@@ -487,6 +505,8 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
         }
         XdrTypeName::LedgerEntry => LedgerEntry::from_xdr_base64(base64, Limits::none())
             .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
+        XdrTypeName::LedgerKey => LedgerKey::from_xdr_base64(base64, Limits::none())
+            .map(|key| DecodedValue::LedgerKey(Box::new(key))),
         XdrTypeName::LedgerHeader => LedgerHeader::from_xdr_base64(base64, Limits::none())
             .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
         XdrTypeName::LedgerCloseMeta => LedgerCloseMeta::from_xdr_base64(base64, Limits::none())
@@ -583,6 +603,15 @@ mod tests {
             XdrTypeName::LedgerEntry
         );
         assert_eq!(XdrTypeName::LedgerEntry.to_string(), "LedgerEntry");
+    }
+
+    #[test]
+    fn parses_the_ledger_key_type_name() {
+        assert_eq!(
+            "LedgerKey".parse::<XdrTypeName>().unwrap(),
+            XdrTypeName::LedgerKey
+        );
+        assert_eq!(XdrTypeName::LedgerKey.to_string(), "LedgerKey");
     }
 
     #[test]

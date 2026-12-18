@@ -145,6 +145,51 @@ fn report_renders_a_saved_json_report_as_terminal_output_when_asked() {
 }
 
 #[test]
+fn report_output_writes_the_rendered_report_atomically() {
+    let dir = TempProject::new("report-output");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write("fixtures/p28-xdr-1.toml", FIXTURE);
+
+    let check_output = run_in(&dir.path, &["check", "--json"]);
+    assert_eq!(check_output.status.code(), Some(0));
+    dir.write("result.json", &stdout(&check_output));
+
+    let report_output = run_in(
+        &dir.path,
+        &["report", "result.json", "--output", "out.md"],
+    );
+    assert_eq!(report_output.status.code(), Some(0), "{}", stderr(&report_output));
+
+    let written = std::fs::read_to_string(dir.path.join("out.md"))
+        .expect("--output must create the report file");
+    assert_eq!(written, stdout(&report_output));
+    assert!(!dir.path.join("out.md.tmp").exists(), "no temp file may remain");
+}
+
+#[test]
+fn report_output_to_an_unusable_path_is_a_configuration_error() {
+    let dir = TempProject::new("report-output-bad");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write("fixtures/p28-xdr-1.toml", FIXTURE);
+
+    let check_output = run_in(&dir.path, &["check", "--json"]);
+    assert_eq!(check_output.status.code(), Some(0));
+    dir.write("result.json", &stdout(&check_output));
+    dir.write("not-a-dir", "file");
+
+    let report_output = run_in(
+        &dir.path,
+        &["report", "result.json", "--output", "not-a-dir/out.md"],
+    );
+    assert_eq!(report_output.status.code(), Some(2));
+    assert!(
+        stderr(&report_output).contains("error: "),
+        "got: {}",
+        stderr(&report_output)
+    );
+}
+
+#[test]
 fn report_on_a_malformed_file_exits_with_a_configuration_error() {
     let dir = TempProject::new("report-malformed");
     dir.write("result.json", "not json at all");

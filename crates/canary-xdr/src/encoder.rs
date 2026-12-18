@@ -2,8 +2,8 @@
 
 use stellar_xdr::{
     AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, DataEntry, LedgerCloseMeta,
-    LedgerEntry, LedgerHeader, Limits, LiquidityPoolEntry, MuxedAccount, OfferEntry, SignerKey,
-    TransactionEnvelope, TrustLineEntry, TtlEntry, WriteXdr,
+    LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry, MuxedAccount, OfferEntry,
+    SignerKey, TransactionEnvelope, TrustLineEntry, TtlEntry, WriteXdr,
 };
 
 use crate::decoder::DecodedValue;
@@ -16,6 +16,7 @@ pub fn encode(value: &DecodedValue) -> Result<String, stellar_xdr::Error> {
         DecodedValue::ScVal(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::TransactionEnvelope(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::LedgerKey(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerHeader(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerCloseMeta(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::ConfigSettingEntry(v) => v.to_xdr_base64(Limits::none()),
@@ -54,6 +55,15 @@ pub fn encode_transaction_envelope(
 /// `ContractCode` entry's V1 cost inputs), and every other field included.
 pub fn encode_ledger_entry(entry: &LedgerEntry) -> Result<String, stellar_xdr::Error> {
     entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `key` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any key produced by
+/// [`crate::decode_ledger_key`], `encode_ledger_key(decode_ledger_key(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_ledger_key(key: &LedgerKey) -> Result<String, stellar_xdr::Error> {
+    key.to_xdr_base64(Limits::none())
 }
 
 /// Encodes `header` as canonical base64 XDR.

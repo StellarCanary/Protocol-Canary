@@ -143,6 +143,51 @@ fn argument_order_is_current_then_baseline() {
 }
 
 #[test]
+fn diff_output_writes_the_same_json_atomically() {
+    let project = DiffProject::new("diff-output");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "fail")]);
+
+    let output = run_in(
+        &project.dir.path,
+        &[
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "diff.json",
+        ],
+    );
+    assert_eq!(exit_code(&output), 1, "stderr: {}", stderr(&output));
+
+    let written = std::fs::read_to_string(project.dir.path.join("diff.json"))
+        .expect("--output must create the diff file");
+    assert_eq!(written, stdout(&output));
+    assert!(!project.dir.path.join("diff.json.tmp").exists());
+}
+
+#[test]
+fn diff_output_to_an_unusable_path_exits_two() {
+    let project = DiffProject::new("diff-output-bad");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.dir.write("not-a-dir", "file");
+
+    let output = run_in(
+        &project.dir.path,
+        &[
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "not-a-dir/diff.json",
+        ],
+    );
+    assert_eq!(exit_code(&output), 2);
+    assert!(stderr(&output).contains("error: "), "got: {}", stderr(&output));
+}
+
+#[test]
 fn a_missing_report_file_exits_two_and_names_the_file() {
     let project = DiffProject::new("diff-missing-file");
     project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);

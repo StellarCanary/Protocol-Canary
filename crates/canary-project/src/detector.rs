@@ -347,51 +347,53 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                 code: crate::workspace::DiagnosticCode::SymlinkSkipped,
                 detail: "pyproject.toml is a symbolic link and was not followed".to_string(),
             });
-        } else if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
-            diagnostics.push(crate::workspace::Diagnostic {
-                code: crate::workspace::DiagnosticCode::ManifestTooLarge,
-                detail: format!(
-                    "pyproject.toml is larger than {} bytes",
-                    crate::workspace::MAX_MANIFEST_BYTES
-                ),
-            });
-        } else {
-            match std::fs::read_to_string(&root_pyproject) {
-                Ok(raw) => {
-                    inspected.push("pyproject.toml".to_string());
-                    match parse_pyproject_dependencies(&raw) {
-                        Ok(deps) => {
-                            let mut dep_names = Vec::new();
-                            for dep in deps {
-                                record_dep_evidence(
-                                    &dep.name,
-                                    &dep.section,
-                                    "pyproject.toml",
-                                    "python",
-                                    &mut all_evidence,
-                                );
-                                dep_names.push(dep.name);
+        } else if meta.is_file() {
+            if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                diagnostics.push(crate::workspace::Diagnostic {
+                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                    detail: format!(
+                        "pyproject.toml is larger than {} bytes",
+                        crate::workspace::MAX_MANIFEST_BYTES
+                    ),
+                });
+            } else {
+                match std::fs::read_to_string(&root_pyproject) {
+                    Ok(raw) => {
+                        inspected.push("pyproject.toml".to_string());
+                        match parse_pyproject_dependencies(&raw) {
+                            Ok(deps) => {
+                                let mut dep_names = Vec::new();
+                                for dep in deps {
+                                    record_dep_evidence(
+                                        &dep.name,
+                                        &dep.section,
+                                        "pyproject.toml",
+                                        "python",
+                                        &mut all_evidence,
+                                    );
+                                    dep_names.push(dep.name);
+                                }
+                                dep_names.sort();
+                                dep_names.dedup();
+                                manifests.push(ProjectManifest {
+                                    dependency_names: dep_names,
+                                    source_file: "pyproject.toml".to_string(),
+                                });
                             }
-                            dep_names.sort();
-                            dep_names.dedup();
-                            manifests.push(ProjectManifest {
-                                dependency_names: dep_names,
-                                source_file: "pyproject.toml".to_string(),
-                            });
-                        }
-                        Err(err) => {
-                            diagnostics.push(crate::workspace::Diagnostic {
-                                code: crate::workspace::DiagnosticCode::ManifestUnparseable,
-                                detail: format!("pyproject.toml is not valid TOML: {err}"),
-                            });
+                            Err(err) => {
+                                diagnostics.push(crate::workspace::Diagnostic {
+                                    code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                                    detail: format!("pyproject.toml is not valid TOML: {err}"),
+                                });
+                            }
                         }
                     }
-                }
-                Err(err) => {
-                    diagnostics.push(crate::workspace::Diagnostic {
-                        code: crate::workspace::DiagnosticCode::ManifestUnparseable,
-                        detail: format!("pyproject.toml could not be read: {err}"),
-                    });
+                    Err(err) => {
+                        diagnostics.push(crate::workspace::Diagnostic {
+                            code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                            detail: format!("pyproject.toml could not be read: {err}"),
+                        });
+                    }
                 }
             }
         }
@@ -406,34 +408,36 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                     code: crate::workspace::DiagnosticCode::SymlinkSkipped,
                     detail: format!("{req_rel} is a symbolic link and was not followed"),
                 });
-            } else if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
-                diagnostics.push(crate::workspace::Diagnostic {
-                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
-                    detail: format!(
-                        "{req_rel} is larger than {} bytes",
-                        crate::workspace::MAX_MANIFEST_BYTES
-                    ),
-                });
-            } else if let Ok(raw) = std::fs::read_to_string(&req_path) {
-                inspected.push(req_rel.clone());
-                let deps = parse_requirements_dependencies(&raw);
-                let mut dep_names = Vec::new();
-                for dep in deps {
-                    record_dep_evidence(
-                        &dep.name,
-                        &dep.section,
-                        &req_rel,
-                        "python",
-                        &mut all_evidence,
-                    );
-                    dep_names.push(dep.name);
+            } else if meta.is_file() {
+                if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                    diagnostics.push(crate::workspace::Diagnostic {
+                        code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                        detail: format!(
+                            "{req_rel} is larger than {} bytes",
+                            crate::workspace::MAX_MANIFEST_BYTES
+                        ),
+                    });
+                } else if let Ok(raw) = std::fs::read_to_string(&req_path) {
+                    inspected.push(req_rel.clone());
+                    let deps = parse_requirements_dependencies(&raw);
+                    let mut dep_names = Vec::new();
+                    for dep in deps {
+                        record_dep_evidence(
+                            &dep.name,
+                            &dep.section,
+                            &req_rel,
+                            "python",
+                            &mut all_evidence,
+                        );
+                        dep_names.push(dep.name);
+                    }
+                    dep_names.sort();
+                    dep_names.dedup();
+                    manifests.push(ProjectManifest {
+                        dependency_names: dep_names,
+                        source_file: req_rel.clone(),
+                    });
                 }
-                dep_names.sort();
-                dep_names.dedup();
-                manifests.push(ProjectManifest {
-                    dependency_names: dep_names,
-                    source_file: req_rel.clone(),
-                });
             }
         }
     }
@@ -528,7 +532,11 @@ fn find_requirements_manifest_paths(
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             if name.starts_with("requirements") && name.ends_with(".txt") {
-                files.push(name.into_owned());
+                if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                    if meta.file_type().is_symlink() || meta.is_file() {
+                        files.push(name.into_owned());
+                    }
+                }
             }
         }
     }
@@ -547,7 +555,11 @@ fn find_requirements_manifest_paths(
                     let file_name = entry.file_name();
                     let name = file_name.to_string_lossy();
                     if name.ends_with(".txt") {
-                        files.push(format!("requirements/{name}"));
+                        if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                            if meta.file_type().is_symlink() || meta.is_file() {
+                                files.push(format!("requirements/{name}"));
+                            }
+                        }
                     }
                 }
             }
@@ -1308,6 +1320,62 @@ mod tests {
             "expected manifest-unparseable diagnostic"
         );
         assert!(unparseable.unwrap().detail.contains("pyproject.toml"));
+    }
+
+    #[test]
+    fn directory_named_pyproject_toml_is_skipped_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-pyproject-dir");
+        std::fs::create_dir_all(dir.path.join("pyproject.toml")).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(details.context.capabilities.is_empty());
+        assert!(!details.inspected.contains(&"pyproject.toml".to_string()));
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when pyproject.toml is a directory, got: {:?}",
+            details.diagnostics
+        );
+    }
+
+    #[test]
+    fn directories_named_requirements_manifests_are_skipped_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-requirements-non-file");
+        std::fs::create_dir_all(dir.path.join("requirements.txt")).unwrap();
+        std::fs::create_dir_all(dir.path.join("requirements-dev.txt")).unwrap();
+        std::fs::create_dir_all(dir.path.join("requirements/sub.txt")).unwrap();
+
+        let mut diags = Vec::new();
+        assert!(find_requirements_manifest_paths(&dir.path, &mut diags).is_empty());
+        assert!(diags.is_empty());
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(details.inspected.is_empty());
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics for requirement directories, got: {:?}",
+            details.diagnostics
+        );
+
+        // Real requirements files alongside directories are still detected cleanly.
+        std::fs::write(
+            dir.path.join("requirements/prod.txt"),
+            "stellar-sdk==9.0.0\n",
+        )
+        .unwrap();
+        let found = find_requirements_manifest_paths(&dir.path, &mut diags);
+        assert_eq!(found, vec!["requirements/prod.txt".to_string()]);
+        assert!(diags.is_empty());
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::StellarSdk);
+        assert!(details
+            .context
+            .capabilities
+            .contains(&Capability::PythonSdk));
+        assert_eq!(details.inspected, vec!["requirements/prod.txt".to_string()]);
+        assert!(details.diagnostics.is_empty());
     }
 
     #[test]

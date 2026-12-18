@@ -83,32 +83,26 @@ pub fn read_cargo_manifest(root: &Path) -> Option<ProjectManifest> {
     parse_cargo_manifest(&raw)
 }
 
+/// Builds a [`ProjectManifest`] from an already-parsed [`ManifestDep`] slice.
+pub(crate) fn project_manifest_from_deps(
+    deps: &[ManifestDep],
+    source_file: impl Into<String>,
+) -> ProjectManifest {
+    let mut dependency_names: Vec<String> = deps.iter().map(|d| d.name.clone()).collect();
+    dependency_names.sort();
+    dependency_names.dedup();
+    ProjectManifest {
+        dependency_names,
+        source_file: source_file.into(),
+    }
+}
+
 /// Parses `Cargo.toml` text into the dependency names it declares, or
 /// `None` when it is not valid TOML. Shared by the root and workspace-member
 /// readers so both see the same sections.
 pub(crate) fn parse_cargo_manifest(raw: &str) -> Option<ProjectManifest> {
-    let value: toml::Value = toml::from_str(raw).ok()?;
-
-    let mut dependency_names = Vec::new();
-    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        if let Some(table) = value.get(section).and_then(toml::Value::as_table) {
-            dependency_names.extend(table.keys().cloned());
-        }
-        if let Some(table) = value
-            .get("workspace")
-            .and_then(|w| w.get(section))
-            .and_then(toml::Value::as_table)
-        {
-            dependency_names.extend(table.keys().cloned());
-        }
-    }
-    dependency_names.sort();
-    dependency_names.dedup();
-
-    Some(ProjectManifest {
-        dependency_names,
-        source_file: "Cargo.toml".to_string(),
-    })
+    let deps = parse_cargo_dependencies(raw)?;
+    Some(project_manifest_from_deps(&deps, "Cargo.toml"))
 }
 
 /// One declared dependency along with its manifest section.
@@ -118,10 +112,9 @@ pub struct ManifestDep {
     pub section: String,
 }
 
-/// Parses `Cargo.toml` text into declared dependencies with their section names.
-pub fn parse_cargo_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
-    let value: toml::Value = toml::from_str(raw).ok()?;
-
+/// Extracts declared Cargo dependencies with their section names from an
+/// already-parsed `Cargo.toml` [`toml::Value`].
+pub(crate) fn parse_cargo_dependencies_from_value(value: &toml::Value) -> Vec<ManifestDep> {
     let mut deps = Vec::new();
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
         if let Some(table) = value.get(section).and_then(toml::Value::as_table) {
@@ -146,33 +139,27 @@ pub fn parse_cargo_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
         }
     }
 
-    Some(deps)
+    deps
+}
+
+/// Parses `Cargo.toml` text into declared dependencies with their section names.
+pub fn parse_cargo_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
+    let value: toml::Value = toml::from_str(raw).ok()?;
+    Some(parse_cargo_dependencies_from_value(&value))
 }
 
 /// Reads and parses `<root>/package.json`, if present.
 pub fn read_package_json(root: &Path) -> Option<ProjectManifest> {
     let raw = std::fs::read_to_string(root.join("package.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-
-    let mut dependency_names = Vec::new();
-    for section in ["dependencies", "devDependencies", "peerDependencies"] {
-        if let Some(obj) = value.get(section).and_then(|v| v.as_object()) {
-            dependency_names.extend(obj.keys().cloned());
-        }
-    }
-    dependency_names.sort();
-    dependency_names.dedup();
-
-    Some(ProjectManifest {
-        dependency_names,
-        source_file: "package.json".to_string(),
-    })
+    let deps = parse_package_json_dependencies(&raw)?;
+    Some(project_manifest_from_deps(&deps, "package.json"))
 }
 
-/// Parses `package.json` text into declared dependencies with their section names.
-pub fn parse_package_json_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-
+/// Extracts declared npm dependencies with their section names from an
+/// already-parsed `package.json` [`serde_json::Value`].
+pub(crate) fn parse_package_json_dependencies_from_value(
+    value: &serde_json::Value,
+) -> Vec<ManifestDep> {
     let mut deps = Vec::new();
     for section in ["dependencies", "devDependencies", "peerDependencies"] {
         if let Some(obj) = value.get(section).and_then(|v| v.as_object()) {
@@ -185,7 +172,13 @@ pub fn parse_package_json_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
         }
     }
 
-    Some(deps)
+    deps
+}
+
+/// Parses `package.json` text into declared dependencies with their section names.
+pub fn parse_package_json_dependencies(raw: &str) -> Option<Vec<ManifestDep>> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    Some(parse_package_json_dependencies_from_value(&value))
 }
 
 /// Parses runtime and development dependencies from a workspace member manifest.
@@ -244,22 +237,16 @@ pub(crate) fn parse_pnpm_workspace_patterns(
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum NpmWorkspaceParseError {
+    #[cfg(test)]
     InvalidJson,
     Unsupported,
 }
 
-/// Parses the `workspaces` field of a root `package.json`.
-///
-/// The contract only needs the two npm spellings: an array of strings
-/// (`"workspaces": ["packages/*"]`) and the object form
-/// (`"workspaces": { "packages": ["packages/*"] }`). A `package.json`
-/// without a `workspaces` field is an empty member list, not an error —
-/// the caller can still use the manifest for dependency evidence.
-pub(crate) fn parse_npm_workspace_patterns(
-    raw: &str,
+/// Parses the `workspaces` field from an already-parsed root `package.json`
+/// [`serde_json::Value`].
+pub(crate) fn parse_npm_workspace_patterns_from_value(
+    value: &serde_json::Value,
 ) -> Result<Vec<String>, NpmWorkspaceParseError> {
-    let value: serde_json::Value =
-        serde_json::from_str(raw).map_err(|_| NpmWorkspaceParseError::InvalidJson)?;
     let Some(workspaces) = value.get("workspaces") else {
         return Ok(Vec::new());
     };
@@ -282,6 +269,22 @@ pub(crate) fn parse_npm_workspace_patterns(
                 .ok_or(NpmWorkspaceParseError::Unsupported)
         })
         .collect()
+}
+
+/// Parses the `workspaces` field of a root `package.json`.
+///
+/// The contract only needs the two npm spellings: an array of strings
+/// (`"workspaces": ["packages/*"]`) and the object form
+/// (`"workspaces": { "packages": ["packages/*"] }`). A `package.json`
+/// without a `workspaces` field is an empty member list, not an error —
+/// the caller can still use the manifest for dependency evidence.
+#[cfg(test)]
+pub(crate) fn parse_npm_workspace_patterns(
+    raw: &str,
+) -> Result<Vec<String>, NpmWorkspaceParseError> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|_| NpmWorkspaceParseError::InvalidJson)?;
+    parse_npm_workspace_patterns_from_value(&value)
 }
 
 /// An error encountered while parsing a `go.mod` file.

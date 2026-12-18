@@ -182,14 +182,17 @@ pub fn scan_cargo_workspace(root: &Path) -> WorkspaceScan {
 
 /// Discovers pnpm workspace members from `pnpm-workspace.yaml` using CF-07 bounds.
 pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
-    scan_pnpm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS)
+    let mut discovered = BTreeSet::new();
+    scan_pnpm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS, &mut discovered)
 }
 
 /// Scans `pnpm-workspace.yaml` at `root`, reading at most `member_limit`
-/// member manifests.
+/// member manifests and recording all discovered member paths in `discovered`.
 ///
 /// This is the limit-aware form used by detection to split the shared
-/// [`MAX_WORKSPACE_MEMBERS`] budget across Cargo, pnpm and npm scans.
+/// [`MAX_WORKSPACE_MEMBERS`] budget across Cargo, pnpm and npm scans while
+/// avoiding duplicate scanning of JS workspace members also matched by
+/// `package.json` `workspaces`.
 /// `member_limit` caps only how many of the discovered member directories get
 /// their `package.json` read and appended to [`WorkspaceScan::members`]:
 /// patterns are still expanded, and the other CF-07 scan bounds still apply.
@@ -206,7 +209,11 @@ pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
 /// diagnostic; there is no separate truncated flag. Other diagnostics (for
 /// example symlinks, unreadable or oversized manifests, unsupported syntax
 /// and exhausted scan budgets) are returned in the same [`WorkspaceScan`].
-pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -> WorkspaceScan {
+pub(crate) fn scan_pnpm_workspace_with_limit(
+    root: &Path,
+    member_limit: usize,
+    discovered: &mut BTreeSet<String>,
+) -> WorkspaceScan {
     let mut scan = WorkspaceScan::default();
     let manifest_path = root.join("pnpm-workspace.yaml");
     let metadata = match std::fs::symlink_metadata(&manifest_path) {
@@ -296,6 +303,7 @@ pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -
         }
     }
     included.retain(|member| !excluded.contains(member));
+    discovered.extend(included.iter().cloned());
     let total = included.len();
     for member in included.into_iter().take(member_limit) {
         read_package_member(root, &member, &mut scan);
@@ -320,22 +328,25 @@ pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -
 /// vocabulary. A root without `package.json`, or without a `workspaces`
 /// field, is an empty scan rather than an error — like the other scanners.
 pub fn scan_npm_workspace(root: &Path) -> WorkspaceScan {
-    scan_npm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS)
+    let already_discovered = BTreeSet::new();
+    scan_npm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS, &already_discovered)
 }
 
 /// Scans the root `package.json` `workspaces` field at `root`, reading at
-/// most `member_limit` member manifests.
+/// most `member_limit` member manifests and skipping any member paths in
+/// `already_discovered` (such as members already scanned from
+/// `pnpm-workspace.yaml`).
 ///
 /// This is the npm counterpart of [`scan_pnpm_workspace_with_limit`] and uses
 /// the same limit semantics: detection passes it the remainder of the shared
 /// [`MAX_WORKSPACE_MEMBERS`] budget after the Cargo and pnpm scans. Patterns
-/// are expanded first; `member_limit` caps only how many discovered member
-/// directories have their `package.json` read into
-/// [`WorkspaceScan::members`], in root-relative path order. A limit of `0`
-/// reads no member manifests, while diagnostics about the root manifest and
-/// patterns are still collected.
+/// are expanded first and deduplicated against `already_discovered`;
+/// `member_limit` caps only how many remaining member directories have their
+/// `package.json` read into [`WorkspaceScan::members`], in root-relative path
+/// order. A limit of `0` reads no member manifests, while diagnostics about
+/// the root manifest and patterns are still collected.
 ///
-/// If more than `member_limit` members are discovered, the first
+/// If more than `member_limit` remaining members are discovered, the first
 /// `member_limit` are read and a single
 /// [`DiagnosticCode::ScanBoundReached`] is added to
 /// [`WorkspaceScan::diagnostics`] with the limit and total found; the
@@ -344,7 +355,11 @@ pub fn scan_npm_workspace(root: &Path) -> WorkspaceScan {
 /// manifests, unsupported `workspaces` shapes, exhausted scan budgets) are
 /// returned alongside it. npm has no exclusion syntax, so every pattern
 /// contributes candidates.
-pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) -> WorkspaceScan {
+pub(crate) fn scan_npm_workspace_with_limit(
+    root: &Path,
+    member_limit: usize,
+    already_discovered: &BTreeSet<String>,
+) -> WorkspaceScan {
     let mut scan = WorkspaceScan::default();
     let manifest_path = root.join("package.json");
     let metadata = match std::fs::symlink_metadata(&manifest_path) {
@@ -416,6 +431,7 @@ pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) ->
             true,
         );
     }
+    found.retain(|member| !already_discovered.contains(member));
     let total = found.len();
     for member in found.into_iter().take(member_limit) {
         read_package_member(root, &member, &mut scan);

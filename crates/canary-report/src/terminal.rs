@@ -691,6 +691,123 @@ mod tests {
     }
 
     #[test]
+    fn a_warning_result_gets_its_own_row_with_the_warn_badge() {
+        let input = base_input(
+            vec![
+                result("p28-xdr-1", canary_core::Surface::Xdr, Status::Pass),
+                result("p28-xdr-2", canary_core::Surface::Xdr, Status::Warning),
+            ],
+            PolicyDecision::Warning,
+        );
+        let text = TerminalReporter::render(&input);
+        // A surface with a warning is not "all passed", so the compact line is not used.
+        assert!(!text.contains("2/2 PASS"), "{text}");
+        assert!(
+            text.contains("p28-xdr-2") && text.contains("⚠ WARN"),
+            "{text}"
+        );
+        assert!(
+            text.contains("p28-xdr-1") && text.contains("✓ PASS"),
+            "{text}"
+        );
+        // A warning is not a pass in the applicable-checks count.
+        assert!(text.contains("1/2 applicable checks passed."), "{text}");
+        // A warning is not listed under "Failure:".
+        assert!(!text.contains("Failure:"), "{text}");
+    }
+
+    #[test]
+    fn a_warning_decision_renders_the_warning_status_line() {
+        let input = base_input(
+            vec![result(
+                "p28-xdr-1",
+                canary_core::Surface::Xdr,
+                Status::Warning,
+            )],
+            PolicyDecision::Warning,
+        );
+        let text = TerminalReporter::render(&input);
+        assert!(text.contains("Status: WARNING"), "{text}");
+        assert!(!text.contains("Status: PASS"), "{text}");
+        assert!(!text.contains("Status: NOT READY"), "{text}");
+    }
+
+    #[test]
+    fn a_warning_row_carries_its_verification_badge() {
+        let mut input = base_input(
+            vec![result(
+                "p28-xdr-1",
+                canary_core::Surface::Xdr,
+                Status::Warning,
+            )],
+            PolicyDecision::Warning,
+        );
+        input
+            .verification
+            .push(verification("p28-xdr-1", "source-checked", "matched"));
+        let text = TerminalReporter::render(&input);
+        assert!(text.contains("⚠ WARN"), "{text}");
+        assert!(text.contains("[verified: source-checked]"), "{text}");
+    }
+
+    #[test]
+    fn evidence_for_another_fixture_still_expands_an_all_passing_surface() {
+        let mut input = base_input(
+            vec![
+                result("p28-xdr-1", canary_core::Surface::Xdr, Status::Pass),
+                result("p28-xdr-2", canary_core::Surface::Xdr, Status::Pass),
+            ],
+            PolicyDecision::Pass,
+        );
+        // Evidence exists, but for neither result on this surface.
+        input
+            .verification
+            .push(verification("p28-rpc-9", "live-read-only", "matched"));
+        let text = TerminalReporter::render(&input);
+        assert!(!text.contains("2/2 PASS"), "{text}");
+        assert_eq!(text.matches("[unverified]").count(), 2, "{text}");
+        assert!(
+            text.contains("p28-xdr-1") && text.contains("p28-xdr-2"),
+            "{text}"
+        );
+        assert!(text.contains("2/2 applicable checks passed."), "{text}");
+    }
+
+    #[test]
+    fn a_result_without_a_fixture_id_falls_back_to_unverified() {
+        let mut anonymous = result("p28-xdr-1", canary_core::Surface::Xdr, Status::Pass);
+        anonymous.fixture_id = None;
+        let mut input = base_input(vec![anonymous], PolicyDecision::Pass);
+        input
+            .verification
+            .push(verification("p28-xdr-1", "source-checked", "matched"));
+        let text = TerminalReporter::render(&input);
+        assert!(text.contains("[unverified]"), "{text}");
+        assert!(!text.contains("[verified:"), "{text}");
+    }
+
+    #[test]
+    fn verification_expands_every_surface_not_only_the_one_with_evidence() {
+        let mut input = base_input(
+            vec![
+                result("p28-xdr-1", canary_core::Surface::Xdr, Status::Pass),
+                result("p28-rpc-1", canary_core::Surface::Rpc, Status::Pass),
+            ],
+            PolicyDecision::Pass,
+        );
+        input
+            .verification
+            .push(verification("p28-xdr-1", "source-checked", "matched"));
+        let text = TerminalReporter::render(&input);
+        assert!(!text.contains("1/1 PASS"), "{text}");
+        assert!(text.contains("[verified: source-checked]"), "{text}");
+        assert!(
+            text.contains("p28-rpc-1") && text.contains("[unverified]"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_run_without_verification_records_keeps_the_compact_pass_line() {
         let input = base_input(
             vec![

@@ -30,6 +30,10 @@ server, then choose a report file.
   Mismatch Warning: Target protocol (…) differs from network observed
   protocol (…)."). Reports whose protocols match, and reports that never
   observed a protocol, show no banner.
+- A report with an unsupported `schemaVersion` hides the stale result
+  section and shows the "Unsupported report schema version" alert banner
+  above it, so the warning stays visible to users and screen readers.
+  Loading a valid `schemaVersion` 1 report clears the banner.
 - Every fixture identity in the findings and skipped lists is a button that
   opens a detail dialog: the fixture SHA-256, the pack digest, the protocol
   numbers, the verification record (method, outcome, checked-at, verifier,
@@ -48,14 +52,31 @@ server, then choose a report file.
   only when the browser gives the page clipboard access. Copying puts one
   value on the clipboard; it is the only side effect the page can have, and
   the page says so before offering the control.
+- The findings panel filters by surface (All / RPC / XDR / Soroban), by
+  status (All / Pass / Warning / Fail / Error) and by search text. The
+  status buttons expose `aria-pressed` and combine with the surface tab and
+  search query; loading a new report resets all three. Skipped fixtures are
+  shown only under the All status view because they carry no result status.
+- `Export JSON` and `Export CSV` download the currently filtered findings,
+  and the comparison panel offers the same pair for the comparison diff.
+  Exports are built in the tab from a `Blob` and an object URL that is
+  revoked after the download starts, so they work offline under the strict
+  `default-src 'none'; connect-src 'none'` CSP. CSV cells that begin with
+  `=`, `+`, `-` or `@` are prefixed with a single quote to neutralize
+  spreadsheet formula injection, and commas, quotes and line breaks are
+  RFC 4180 quoted.
 
 ## Accessibility and themes
 
 Interactive controls are reachable by keyboard only. The surface filters
 are a WAI-ARIA tabs pattern (`role="tablist"`, `role="tab"`,
 `role="tabpanel"`, `aria-selected`, roving tabindex, Arrow keys, Home and
-End), Enter and Space activate every button and the `<details>` toggles
-natively, and the raw report and the fixture detail both open in a native
+End). The status filters and export actions are labelled button groups
+(`role="group"` with `aria-label`) of native `<button>` elements, so
+Enter and Space activate them, and the pressed status button carries
+`aria-pressed="true"`. Enter and Space activate every button and the
+`<details>` toggles natively, and the raw report and the fixture detail
+both open in a native
 modal `<dialog>` that traps Tab focus, closes on Escape and on a click
 outside the panel, and returns focus to the trigger button on close. Each
 fixture button carries an `aria-label` naming its surface and identity, and

@@ -26,6 +26,8 @@ Options:
       --json                         Shorthand for --format json
       --output <PATH>                Write the rendered report to this path, in addition to stdout.
       --allow-empty                  Allow a run in which no fixture applies. Without it such a run fails with exit code 2.
+      --offline                      Run offline only: execute local XDR checks and skip every fixture that requires network access (RPC and Soroban)
+      --fail-on-warning              Treat fixture warnings as compatibility failures (exit code 1)
       --verbose                      Include skip reasons in Markdown/terminal output and populate the JSON report's verbose field.
       --quiet                        Shorten terminal-format output to a single status line.
       --max-concurrency <MAX_CONCURRENCY>  Maximum number of concurrent network requests for RPC/Soroban fixtures [default: 4]
@@ -271,6 +273,37 @@ strictly opt-in. This is deliberately stricter than `lock verify`, which
 reports the same conditions as a verification failure with exit code `1`:
 `--locked` fails with `2` so a CI pipeline can tell "the pin does not hold"
 apart from "a fixture genuinely broke".
+
+## CI examples
+
+Combine strict pinning with the warning policy and a bounded live-cache
+replay in one non-interactive run. This is the recommended shape for a CI
+job that must fail on warnings, must prove the fixture pack still matches
+its lockfile pin, and may reuse recent RPC/Soroban cache entries to stay
+under a provider rate limit:
+
+```bash
+stellar-canary lock
+stellar-canary check --locked --fail-on-warning --live-cache-ttl 300 --json --output report.json
+```
+
+Exit codes follow the normal contract: `2` if the lockfile is missing or
+stale (before any fixture runs), `3` if a check hits an execution error,
+`1` if any check fails or warns under `--fail-on-warning`, and `0` when
+all applicable checks pass. Publish the report as a PR comment or job
+summary from `report.json`, or render the same run as Markdown directly:
+
+```bash
+stellar-canary check --locked --fail-on-warning --live-cache-ttl 300 --format markdown > report.md
+```
+
+For a fully offline XDR-only job, add `--offline`. Offline runs skip RPC
+and Soroban fixtures with the `OFFLINE` skip code, and `--live-cache-ttl`
+still applies to cached XDR results:
+
+```bash
+stellar-canary check --offline --locked --fail-on-warning --live-cache-ttl 300 --json --output report.json
+```
 
 ## No applicable fixtures
 

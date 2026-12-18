@@ -29,9 +29,10 @@
       <p id="inventory-status" aria-live="polite"></p>
     </div>
 
+    <div id="schema-version-warning" class="schema-warning-banner" role="alert" hidden></div>
+
     <section id="result" hidden>
       <div id="protocol-mismatch" class="mismatch-banner" role="alert" hidden></div>
-      <div id="schema-version-warning" class="schema-warning-banner" role="alert" hidden></div>
       <h2 id="heading"></h2>
       <p id="status-line" aria-live="polite"></p>
       <p id="invalid-reason" hidden></p>
@@ -51,12 +52,24 @@
             <button id="tab-xdr" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-findings" data-surface="xdr">XDR</button>
             <button id="tab-soroban" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-findings" data-surface="soroban">Soroban</button>
           </div>
+          <div id="status-filters" class="status-filters" role="group" aria-label="Filter findings by status">
+            <button id="status-all" type="button" aria-pressed="true" data-status="all">All</button>
+            <button id="status-pass" type="button" aria-pressed="false" data-status="pass">Pass</button>
+            <button id="status-warning" type="button" aria-pressed="false" data-status="warning">Warning</button>
+            <button id="status-fail" type="button" aria-pressed="false" data-status="fail">Fail</button>
+            <button id="status-error" type="button" aria-pressed="false" data-status="error">Error</button>
+          </div>
           <div class="search">
             <label for="search">Search findings</label>
             <input id="search" type="search" placeholder="Fixture id or summary" aria-controls="panel-findings">
           </div>
+          <div class="export-actions" role="group" aria-label="Export filtered findings">
+            <button id="export-findings-json" type="button" aria-label="Export filtered findings as JSON">Export JSON</button>
+            <button id="export-findings-csv" type="button" aria-label="Export filtered findings as CSV">Export CSV</button>
+          </div>
         </div>
         <p id="search-status" aria-live="polite"></p>
+        <p id="export-status" aria-live="polite"></p>
         <div id="panel-findings" role="tabpanel" aria-labelledby="tab-all">
           <section id="group-ready" class="readiness" hidden>
             <h4 id="ready-heading" class="readiness-heading">Ready</h4>
@@ -106,6 +119,11 @@
       <div id="compare-ineligible" class="mismatch-banner" role="alert" hidden></div>
       <h3 id="compare-verdict" hidden></h3>
       <p id="compare-summary"></p>
+      <div id="compare-export" class="export-actions" role="group" aria-label="Export comparison diff" hidden>
+        <button id="export-diff-json" type="button" aria-label="Export comparison diff as JSON">Export diff JSON</button>
+        <button id="export-diff-csv" type="button" aria-label="Export comparison diff as CSV">Export diff CSV</button>
+      </div>
+      <p id="compare-export-status" aria-live="polite"></p>
       <table id="compare-table" hidden>
         <caption>Check-by-check comparison</caption>
         <thead>

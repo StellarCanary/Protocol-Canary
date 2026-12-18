@@ -35,6 +35,7 @@ export const ALLOWED_TAGS = new Set([
   "tr",
   "td",
   "button",
+  "a",
 ]);
 
 const HTML_TRAPS = ["innerHTML", "outerHTML"];
@@ -49,6 +50,10 @@ export function createStubDom({
   const focusLog = []; // focused element ids, in order
   const modalOps = []; // "show"/"close" for the dialog
   const clipboardWrites = []; // every navigator.clipboard.writeText value
+  const downloads = []; // { filename, href, blob } for every anchor download
+  const revokedURLs = []; // blob URLs passed to revokeObjectURL
+  const blobStore = new Map();
+  let nextBlobUrl = 1;
   const storageAttempts = { reads: 0, writes: 0 };
   const storage = new Map();
 
@@ -155,6 +160,18 @@ export function createStubDom({
       modalOps.push("close");
       this.open = false;
     }
+
+    click() {
+      if (this.tagName === "A" && this.attributes.has("download")) {
+        const href = this.getAttribute("href");
+        downloads.push({
+          filename: this.getAttribute("download"),
+          href,
+          blob: blobStore.get(href) ?? null,
+        });
+      }
+      this.dispatch("click", {});
+    }
   }
 
   for (const trap of HTML_TRAPS) {
@@ -236,9 +253,23 @@ export function createStubDom({
         },
       };
 
+  const URLStub = {
+    createObjectURL(blob) {
+      const url = "blob:canary-viewer/" + nextBlobUrl++;
+      blobStore.set(url, blob);
+      return url;
+    },
+    revokeObjectURL(url) {
+      revokedURLs.push(url);
+      blobStore.delete(url);
+    },
+  };
+
   const self = {
     CanaryViewer: createRequire(import.meta.url)(path.join(viewerDir, "report.js")),
     localStorage,
+    Blob: globalThis.Blob,
+    URL: URLStub,
     matchMedia(query) {
       return { matches: /dark/.test(String(query)) ? systemDark : false };
     },
@@ -275,6 +306,8 @@ export function createStubDom({
     focusLog,
     modalOps,
     clipboardWrites,
+    downloads,
+    revokedURLs,
     storageAttempts,
     storage,
     runApp() {

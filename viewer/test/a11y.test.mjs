@@ -386,6 +386,121 @@ test("an invalid report hides the findings view and keeps the reading order", as
   assert.equal(stub.byId("facts").hidden, true);
 });
 
+/* --- schema version warning outside the result section (issue #950) --- */
+
+test("an unsupported schema warning stays visible when the result section is hidden", async () => {
+  const stub = dom();
+  await loadReport(stub, JSON.stringify(report({ schemaVersion: 2 })));
+
+  assert.equal(stub.byId("result").hidden, true, "the stale result section is hidden");
+  assert.equal(stub.byId("schema-version-warning").hidden, false, "the warning stays visible");
+  assert.match(
+    stub.byId("schema-version-warning").textContent,
+    /Unsupported report schema version 2/,
+  );
+
+  // Loading a valid v1 report clears the banner again.
+  await loaded(stub, {});
+  assert.equal(stub.byId("schema-version-warning").hidden, true);
+  assert.equal(stub.byId("schema-version-warning").textContent, "");
+  assert.equal(stub.byId("result").hidden, false);
+});
+
+/* --- status filter controls (issue #951) --- */
+
+test("status filters are labelled native buttons with pressed states", () => {
+  const html = read("index.html");
+  assert.match(
+    html,
+    /id="status-filters" class="status-filters" role="group" aria-label="Filter findings by status"/,
+  );
+  for (const key of ["all", "pass", "warning", "fail", "error"]) {
+    assert.match(
+      html,
+      new RegExp(
+        `<button id="status-${key}" type="button" aria-pressed="${key === "all"}" data-status="${key}">`,
+      ),
+      "status-" + key + " must be a button with aria-pressed",
+    );
+  }
+});
+
+test("a status filter combines with the surface tabs and search in the live count", async () => {
+  const stub = dom();
+  await loadReport(
+    stub,
+    JSON.stringify(report({
+      results: [
+        result({ testId: "rpc-warning", surface: "rpc", status: "warning", fixtureId: "rpc-warning", summary: "same text" }),
+        result({ testId: "rpc-fail", surface: "rpc", status: "fail", fixtureId: "rpc-fail", summary: "same text" }),
+        result({ testId: "xdr-pass", surface: "xdr", status: "pass", fixtureId: "xdr-pass", summary: "other" }),
+      ],
+      skipped: [],
+    })),
+  );
+
+  stub.byId("search").value = "same text";
+  stub.byId("search").dispatch("input", {});
+  assert.equal(visibleCards(stub), 2);
+  assert.equal(stub.byId("attention-list").children.length, 2);
+
+  stub.byId("status-fail").dispatch("click", {});
+  assert.equal(stub.byId("status-fail").getAttribute("aria-pressed"), "true");
+  assert.equal(stub.byId("status-all").getAttribute("aria-pressed"), "false");
+  assert.equal(visibleCards(stub), 1);
+  assert.equal(stub.byId("attention-heading").textContent, "Attention Required (1)");
+  assert.equal(
+    stub.byId("search-status").textContent,
+    '1 of 3 results match "same text" with status fail.',
+  );
+  assert.equal(stub.byId("attention-list").children[0].children[2].textContent, "rpc-fail");
+
+  // The surface tab still narrows the same status filter.
+  stub.byId("tab-xdr").dispatch("click", {});
+  assert.equal(visibleCards(stub), 0);
+  assert.equal(stub.byId("findings-empty").hidden, false);
+  assert.equal(
+    stub.byId("findings-empty").textContent,
+    'No results match "same text" with status fail.',
+  );
+
+  // Loading another report resets surface, status, query and the pressed state.
+  await loaded(stub, {});
+  assert.equal(stub.byId("status-all").getAttribute("aria-pressed"), "true");
+  assert.equal(stub.byId("status-fail").getAttribute("aria-pressed"), "false");
+  assert.equal(stub.byId("tab-all").getAttribute("aria-selected"), "true");
+  assert.equal(stub.byId("search").value, "");
+  assert.equal(stub.byId("search-status").textContent, "Showing all 4 results. 1 of 1 skipped fixtures shown.");
+});
+
+test("every status filter isolates its own findings and hides skipped fixtures", async () => {
+  const stub = dom();
+  await loadReport(
+    stub,
+    JSON.stringify(report({
+      results: [
+        result({ testId: "p", surface: "xdr", status: "pass", fixtureId: "p" }),
+        result({ testId: "w", surface: "xdr", status: "warning", fixtureId: "w" }),
+        result({ testId: "f", surface: "xdr", status: "fail", fixtureId: "f" }),
+        result({ testId: "e", surface: "xdr", status: "error", fixtureId: "e" }),
+      ],
+      skipped: [{ fixtureId: "s1", surface: "xdr", reason: "not applicable" }],
+    })),
+  );
+
+  for (const [status, expected] of [["pass", 1], ["warning", 1], ["fail", 1], ["error", 1]]) {
+    stub.byId("status-" + status).dispatch("click", {});
+    assert.equal(visibleCards(stub), expected, status);
+    assert.equal(stub.byId("search-status").textContent, `1 of 4 results with status ${status}. 0 of 1 skipped fixtures shown.`);
+    assert.equal(stub.byId("skipped-section").hidden, true, "skipped fixtures carry no result status");
+  }
+
+  stub.byId("status-all").dispatch("click", {});
+  assert.equal(visibleCards(stub), 4);
+  assert.equal(stub.byId("skipped-section").hidden, false);
+  assert.equal(stub.byId("search-status").textContent, "Showing all 4 results. 1 of 1 skipped fixtures shown.");
+});
+
 /* --- the fixture detail dialog (E-086 / issue #462) --- */
 
 /* One CF-04 record, copied into the report the way CF-01 reserves. */

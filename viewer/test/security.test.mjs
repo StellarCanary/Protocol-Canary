@@ -425,6 +425,37 @@ test("files without remote references of any kind", () => {
   }
 });
 
+test("findings export neutralizes CSV formulas and never touches the network", async () => {
+  const called = collectNetworks();
+  try {
+    const stub = createStubDom();
+    stub.runApp();
+    const hostile = maliciousReport();
+    hostile.results[0].fixtureId = "+cmd|'/c calc'!A0";
+    hostile.results[0].summary = '=HYPERLINK("https://tracker.example/p","click")';
+    await loadReport(stub, JSON.stringify(hostile));
+
+    stub.byId("export-findings-csv").dispatch("click", {});
+    assert.equal(stub.downloads.length, 1);
+    assert.equal(stub.downloads[0].filename, "canary-findings.csv");
+    const csv = await stub.downloads[0].blob.text();
+    assert.ok(csv.includes("'+cmd|'/c calc'!A0"), "leading + in a cell is neutralized: " + csv);
+    assert.ok(
+      csv.includes('"\'=HYPERLINK(""https://tracker.example/p"",""click"")"'),
+      "leading = in a cell is neutralized and quoted: " + csv,
+    );
+    assert.ok(!csv.includes(",\t") && !csv.includes(",="), "no cell starts with a formula trigger");
+
+    // The download is a local blob URL, revoked after the click, and no
+    // network API is called.
+    assert.deepEqual(stub.revokedURLs, ["blob:canary-viewer/1"]);
+    assert.equal(stub.downloads[0].href, "blob:canary-viewer/1");
+    assert.deepEqual(called, []);
+  } finally {
+    resetNetworks();
+  }
+});
+
 test("denied localStorage falls back to the system theme instead of crashing", async () => {
   const stub = createStubDom({ allowStorage: false, systemDark: true });
   stub.runApp();

@@ -438,10 +438,24 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
         }
     }
 
+    // 6. stellar.toml
+    let root_stellar = root.join("stellar.toml");
+    let mut has_stellar_toml = false;
+    if let Ok(meta) = std::fs::symlink_metadata(&root_stellar) {
+        if meta.file_type().is_symlink() {
+            diagnostics.push(crate::workspace::Diagnostic {
+                code: crate::workspace::DiagnosticCode::SymlinkSkipped,
+                detail: "stellar.toml is a symbolic link and was not followed".to_string(),
+            });
+        } else if meta.is_file() {
+            has_stellar_toml = true;
+            inspected.push("stellar.toml".to_string());
+        }
+    }
+
     inspected.sort();
     inspected.dedup();
 
-    let has_stellar_toml = root.join("stellar.toml").is_file();
     let wasm_artifacts = find_wasm_artifacts(root);
     let has_wasm_artifact = !wasm_artifacts.is_empty();
 
@@ -724,6 +738,86 @@ mod tests {
 
         let ctx = detect(&dir.path);
         assert_eq!(ctx.project_type, ProjectType::GenericStellar);
+    }
+
+    #[test]
+    fn stellar_toml_is_recorded_in_inspected() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-inspected");
+        std::fs::write(dir.path.join("stellar.toml"), "").unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::GenericStellar);
+        assert_eq!(details.inspected, vec!["stellar.toml".to_string()]);
+        assert!(details.diagnostics.is_empty());
+
+        // Also remains sorted in `inspected` alongside other manifests.
+        std::fs::write(
+            dir.path.join("Cargo.toml"),
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies]\nsoroban-sdk = \"22\"\n",
+        )
+        .unwrap();
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Soroban);
+        assert_eq!(
+            details.inspected,
+            vec!["Cargo.toml".to_string(), "stellar.toml".to_string()]
+        );
+        assert!(details.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn directory_named_stellar_toml_is_ignored_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-dir");
+        std::fs::create_dir_all(dir.path.join("stellar.toml")).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"stellar.toml".to_string()));
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when stellar.toml is a directory, got: {:?}",
+            details.diagnostics
+        );
+    }
+
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
+    }
+
+    #[test]
+    fn symlinked_stellar_toml_is_skipped_with_diagnostic() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-symlink");
+        let outside = crate::test_support::temp_dir("detect-stellar-toml-symlink-target");
+        let target = outside.path.join("stellar.toml");
+        std::fs::write(&target, "").unwrap();
+
+        let link = dir.path.join("stellar.toml");
+        if !try_symlink_file(&target, &link) {
+            eprintln!("skipping: this platform cannot create symbolic links");
+            return;
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"stellar.toml".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::SymlinkSkipped)
+            .expect("expected SymlinkSkipped diagnostic");
+        assert!(diag.detail.contains("stellar.toml"));
     }
 
     #[test]

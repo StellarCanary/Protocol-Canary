@@ -924,6 +924,50 @@ mod tests {
             }
         }
 
+        /// Serializes the tests that read or write `NO_COLOR`: environment
+        /// variables are process-global and tests run on parallel threads.
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        fn restore_no_color(saved: Option<std::ffi::OsString>) {
+            match saved {
+                Some(value) => std::env::set_var("NO_COLOR", value),
+                None => std::env::remove_var("NO_COLOR"),
+            }
+        }
+
+        /// Removes every `ESC [ ... m` SGR sequence, leaving the visible text.
+        fn strip_sgr(text: &str) -> String {
+            let mut out = String::with_capacity(text.len());
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                if c == '\u{1b}' {
+                    for end in chars.by_ref() {
+                        if end == 'm' {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        }
+
+        const ALL_CLASSIFICATIONS: [Classification; 12] = [
+            Classification::Unchanged,
+            Classification::Degraded,
+            Classification::Regressed,
+            Classification::Improved,
+            Classification::Resolved,
+            Classification::Added,
+            Classification::AddedFailing,
+            Classification::Removed,
+            Classification::RemovedFailing,
+            Classification::Skipped,
+            Classification::SkippedFailing,
+            Classification::UnchangedSkip,
+        ];
+
         fn regression_comparison() -> crate::diff::Comparison {
             let baseline = report(vec![
                 result("rpc-kept", Surface::Rpc, Status::Pass),
@@ -976,9 +1020,11 @@ mod tests {
             // runs. The other tests here render through
             // `render_comparison_with_color`, which does not touch the
             // environment, and this is the only test that does.
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = std::env::var_os("NO_COLOR");
             std::env::set_var("NO_COLOR", "1");
             let text = TerminalReporter::render_comparison(&comparison);
-            std::env::remove_var("NO_COLOR");
+            restore_no_color(saved);
             assert!(
                 !text.contains('\u{1b}'),
                 "NO_COLOR must suppress every ANSI sequence: {text}"
@@ -1132,6 +1178,165 @@ mod tests {
                     });
             assert_eq!(classification_badge(Classification::RemovedFailing), widest);
             assert_eq!(widest.len(), BADGE_WIDTH, "{widest}");
+        }
+
+        #[test]
+        fn colored_badges_wrap_the_padded_text_in_one_sgr_pair_per_classification() {
+            for classification in ALL_CLASSIFICATIONS {
+                let badge = classification_badge(classification);
+                let color = classification_color(classification);
+                let padded = format!("{badge:<BADGE_WIDTH$}");
+                assert_eq!(padded.len(), BADGE_WIDTH, "{badge}");
+
+                let on = colored_badge(badge, color, true);
+                match color {
+                    Some(sgr) => assert_eq!(
+                        on,
+                        format!("\u{1b}[{sgr}m{padded}\u{1b}[0m"),
+                        "{classification:?}: the padding sits inside the escape pair"
+                    ),
+                    None => assert_eq!(on, padded, "{classification:?} has no colour to wrap"),
+                }
+                assert_eq!(colored_badge(badge, color, false), padded);
+                assert_eq!(strip_sgr(&on).len(), BADGE_WIDTH, "{classification:?}");
+            }
+        }
+
+        #[test]
+        fn badge_colours_follow_the_severity_scheme() {
+            let red = Some("1;31");
+            let yellow = Some("33");
+            let green = Some("32");
+            for (classification, expected) in [
+                (Classification::Regressed, red),
+                (Classification::AddedFailing, red),
+                (Classification::SkippedFailing, red),
+                (Classification::Degraded, yellow),
+                (Classification::RemovedFailing, yellow),
+                (Classification::Improved, green),
+                (Classification::Resolved, green),
+                (Classification::Added, green),
+                (Classification::Unchanged, None),
+                (Classification::Removed, None),
+                (Classification::Skipped, None),
+                (Classification::UnchangedSkip, None),
+            ] {
+                assert_eq!(
+                    classification_color(classification),
+                    expected,
+                    "{classification:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn colored_rows_keep_their_columns_aligned_with_the_plain_render() {
+            let comparison = regression_comparison();
+            let colored = TerminalReporter::render_comparison_with_color(&comparison, true);
+            let plain = TerminalReporter::render_comparison_with_color(&comparison, false);
+
+            assert!(
+                colored.contains('\u{1b}'),
+                "colour was requested: {colored}"
+            );
+            // Colour only wraps text: removing the escapes gives back exactly
+            // the plain render, so every column starts where it does without
+            // colour.
+            assert_eq!(strip_sgr(&colored), plain);
+
+            // Every escape that is opened is reset, and the neutral row is
+            // left unwrapped.
+            assert_eq!(
+                colored.matches("\u{1b}[0m").count(),
+                colored.matches("\u{1b}[").count() - colored.matches("\u{1b}[0m").count()
+            );
+            assert!(
+                colored.contains("[UNCHANGED]       rpc-kept"),
+                "a neutral badge carries no escape but keeps its padding: {colored}"
+            );
+        }
+
+        #[test]
+        fn every_badge_row_places_the_identity_at_the_same_visible_column() {
+            let comparison = regression_comparison();
+            let colored = TerminalReporter::render_comparison_with_color(&comparison, true);
+            let columns: Vec<usize> = strip_sgr(&colored)
+                .lines()
+                .filter(|line| line.contains("rpc-") && line.trim_start().starts_with('['))
+                .filter_map(|line| line.find("rpc-"))
+                .collect();
+            assert_eq!(columns.len(), 3, "one row per check: {colored}");
+            assert!(
+                columns.windows(2).all(|pair| pair[0] == pair[1]),
+                "identity columns differ across rows: {columns:?}"
+            );
+        }
+
+        /// Runs `body` with `NO_COLOR` set to `value` (or removed for `None`),
+        /// holding the env lock and restoring the previous value afterwards.
+        fn with_no_color<T>(value: Option<&str>, body: impl FnOnce() -> T) -> T {
+            let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = std::env::var_os("NO_COLOR");
+            match value {
+                Some(value) => std::env::set_var("NO_COLOR", value),
+                None => std::env::remove_var("NO_COLOR"),
+            }
+            let out = body();
+            restore_no_color(saved);
+            out
+        }
+
+        #[test]
+        fn color_from_env_is_off_only_for_a_non_empty_no_color() {
+            assert!(with_no_color(None, color_from_env), "unset keeps colour");
+            assert!(
+                with_no_color(Some(""), color_from_env),
+                "an empty NO_COLOR is ignored, per no-color.org"
+            );
+            assert!(!with_no_color(Some("1"), color_from_env));
+            assert!(
+                !with_no_color(Some("0"), color_from_env),
+                "any non-empty value, even \"0\", disables colour"
+            );
+            assert!(!with_no_color(Some("false"), color_from_env));
+        }
+
+        #[test]
+        fn an_empty_no_color_still_renders_with_ansi_colour() {
+            let comparison = regression_comparison();
+            let text = with_no_color(Some(""), || {
+                TerminalReporter::render_comparison(&comparison)
+            });
+            assert!(
+                text.contains("Verdict: \u{1b}[1;31m[REGRESSION]\u{1b}[0m"),
+                "{text}"
+            );
+            assert_eq!(
+                text,
+                TerminalReporter::render_comparison_with_color(&comparison, true)
+            );
+        }
+
+        #[test]
+        fn a_non_empty_no_color_renders_the_plain_text() {
+            let comparison = regression_comparison();
+            let text = with_no_color(Some("1"), || {
+                TerminalReporter::render_comparison(&comparison)
+            });
+            assert_eq!(
+                text,
+                TerminalReporter::render_comparison_with_color(&comparison, false)
+            );
+        }
+
+        #[test]
+        fn an_unset_no_color_renders_with_ansi_colour() {
+            let comparison = regression_comparison();
+            let text = with_no_color(None, || TerminalReporter::render_comparison(&comparison));
+            assert_eq!(
+                text,
+                TerminalReporter::render_comparison_with_color(&comparison, true)
+            );
         }
     }
 }

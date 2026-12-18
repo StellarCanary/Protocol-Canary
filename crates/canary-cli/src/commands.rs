@@ -1416,17 +1416,47 @@ pub fn run_diff(args: DiffArgs) -> ExitCode {
 }
 
 fn run_diff_inner(args: DiffArgs) -> Result<ExitCode, DiffCommandError> {
-    let read = |path: &Path| -> Result<String, DiffCommandError> {
-        std::fs::read_to_string(path).map_err(|e| {
+    // Reads one report without ever holding more than `MAX_REPORT_BYTES + 1`
+    // bytes: the file's length is checked first, and the read itself is
+    // capped, so a huge (or growing) file is refused before it is buffered.
+    let read = |path: &Path, side: diff::Side| -> Result<String, DiffCommandError> {
+        use std::io::Read;
+
+        let read_failed = |e: std::io::Error| {
             DiffCommandError::new(
                 ExitCode::ConfigurationError,
                 format!("failed to read report file {}: {e}", path.display()),
             )
-        })
+        };
+        let too_large = |size: u64| {
+            DiffCommandError::new(
+                ExitCode::ConfigurationError,
+                diff::Ineligible::TooLarge {
+                    side,
+                    size: usize::try_from(size).unwrap_or(usize::MAX),
+                }
+                .to_string(),
+            )
+        };
+
+        let file = std::fs::File::open(path).map_err(read_failed)?;
+        let declared = file.metadata().map_err(read_failed)?.len();
+        if declared > diff::MAX_REPORT_BYTES as u64 {
+            return Err(too_large(declared));
+        }
+
+        let mut text = String::new();
+        file.take(diff::MAX_REPORT_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(read_failed)?;
+        if text.len() > diff::MAX_REPORT_BYTES {
+            return Err(too_large(text.len() as u64));
+        }
+        Ok(text)
     };
 
-    let current = read(&args.current_report)?;
-    let baseline = read(&args.baseline_report)?;
+    let current = read(&args.current_report, diff::Side::Current)?;
+    let baseline = read(&args.baseline_report, diff::Side::Baseline)?;
 
     // Eligibility (a supported schemaVersion on both sides, the same
     // targetProtocol, no duplicate identities) is checked here and

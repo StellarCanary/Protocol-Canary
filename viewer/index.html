@@ -25,6 +25,7 @@
     <div id="inventory-drop" class="drop drop-optional">
       <label for="inventory-file">Fixture inventory, optional: the output of <code>stellar-canary fixtures --format json</code></label>
       <input id="inventory-file" type="file" accept=".json,application/json">
+      <button id="inventory-clear" type="button" aria-label="Clear fixture inventory" hidden>Clear</button>
       <p id="inventory-status" aria-live="polite"></p>
     </div>
 
@@ -90,13 +91,15 @@
         <div id="baseline-drop" class="drop">
           <label for="baseline-file">Baseline report (earlier run), or drop it here</label>
           <input id="baseline-file" type="file" accept=".json,application/json">
+          <button id="baseline-clear" type="button" aria-label="Clear baseline report" hidden>Clear</button>
         </div>
         <div id="current-drop" class="drop">
           <label for="current-file">Current report (later run), or drop it here</label>
           <input id="current-file" type="file" accept=".json,application/json">
+          <button id="current-clear" type="button" aria-label="Clear current report" hidden>Clear</button>
         </div>
       </div>
-      <p id="compare-status" hidden></p>
+      <p id="compare-status" aria-live="polite" hidden></p>
     </section>
 
     <section id="compare-result" hidden aria-live="polite">

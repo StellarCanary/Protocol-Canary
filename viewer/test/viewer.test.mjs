@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { createStubDom, loadReport } from "./stub-dom.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const viewerDir = path.join(here, "..");
@@ -828,4 +829,49 @@ test("the comparison markup exists, is wired, and every element app.js reference
 
   // The comparison table renders per-check rows, not innerHTML messages.
   assert.match(read("style.css"), /#compare-result\[data-verdict="regression"\]/);
+});
+
+/* The label/value pairs of the summary list after app.js shows `input`. */
+async function summaryFacts(input) {
+  const stub = createStubDom();
+  stub.runApp();
+  await loadReport(stub, JSON.stringify(input));
+  const cells = stub.byId("facts").children.map((cell) => cell.textContent);
+  const facts = new Map();
+  for (let i = 0; i < cells.length; i += 2) facts.set(cells[i], cells[i + 1]);
+  return facts;
+}
+
+test("the summary facts show the Git context and the build commit", async () => {
+  const facts = await summaryFacts(report({
+    git: { branch: "main", commit: "68a5f8d", isDirty: false },
+    run: { toolBuildCommit: "1a2b3c4" },
+  }));
+  assert.equal(facts.get("Git branch"), "main");
+  assert.equal(facts.get("Git commit"), "68a5f8d");
+  assert.equal(facts.get("Build commit"), "1a2b3c4");
+});
+
+test("a dirty tree is marked on the Git commit row only when isDirty is true", async () => {
+  const commit = async (isDirty) =>
+    (await summaryFacts(report({ git: { branch: null, commit: "68a5f8d", isDirty } }))).get("Git commit");
+  assert.equal(await commit(true), "68a5f8d (dirty)");
+  assert.equal(await commit(null), "68a5f8d");
+  assert.equal(await commit("true"), "68a5f8d");
+});
+
+test("absent, null, empty or mistyped Git and build values add no row", async () => {
+  const inputs = [
+    report(),
+    report({ git: null, run: null }),
+    report({ git: { branch: null, commit: null, isDirty: true }, run: { toolBuildCommit: null } }),
+    report({ git: { branch: "", commit: "" }, run: { toolBuildCommit: "" } }),
+    report({ git: { branch: 7, commit: {} }, run: { toolBuildCommit: ["x"] } }),
+  ];
+  for (const input of inputs) {
+    const facts = await summaryFacts(input);
+    for (const label of ["Git branch", "Git commit", "Build commit"]) {
+      assert.equal(facts.has(label), false, label);
+    }
+  }
 });

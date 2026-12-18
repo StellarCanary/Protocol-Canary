@@ -367,9 +367,11 @@ pub(crate) fn scan_pnpm_workspace_detailed_with_limit(
 ///
 /// The `workspaces` field may be an array of glob strings or an object with
 /// a `packages` array; anything else is reported as [`DiagnosticCode::UnsupportedSyntax`].
-/// npm defines no exclusion syntax, so negation-free patterns are the whole
-/// vocabulary. A root without `package.json`, or without a `workspaces`
-/// field, is an empty scan rather than an error — like the other scanners.
+/// `!`-prefixed patterns exclude matching members (Yarn/Bun monorepos), the
+/// same way pnpm workspace patterns do; an empty `!` pattern is reported as
+/// [`DiagnosticCode::UnsupportedSyntax`]. A root without `package.json`, or
+/// without a `workspaces` field, is an empty scan rather than an error — like
+/// the other scanners.
 pub fn scan_npm_workspace(root: &Path) -> WorkspaceScan {
     let already_discovered = BTreeSet::new();
     scan_npm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS, &already_discovered)
@@ -470,20 +472,41 @@ pub(crate) fn scan_npm_workspace_detailed_from_value(
     }
 
     let mut budget = Budget::default();
-    let mut found = BTreeSet::new();
+    let mut included = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
     for pattern in &patterns {
-        expand_pattern(
-            root,
-            pattern,
-            &mut found,
-            &mut scan.diagnostics,
-            &mut budget,
-            true,
-        );
+        if let Some(pattern) = pattern.strip_prefix('!') {
+            if pattern.is_empty() {
+                push(
+                    &mut scan.diagnostics,
+                    DiagnosticCode::UnsupportedSyntax,
+                    "npm workspace exclusion pattern cannot be empty",
+                );
+                continue;
+            }
+            expand_pattern(
+                root,
+                pattern,
+                &mut excluded,
+                &mut scan.diagnostics,
+                &mut budget,
+                false,
+            );
+        } else {
+            expand_pattern(
+                root,
+                pattern,
+                &mut included,
+                &mut scan.diagnostics,
+                &mut budget,
+                true,
+            );
+        }
     }
-    found.retain(|member| !already_discovered.contains(member));
-    let total = found.len();
-    for member in found.into_iter().take(member_limit) {
+    included.retain(|member| !excluded.contains(member));
+    included.retain(|member| !already_discovered.contains(member));
+    let total = included.len();
+    for member in included.into_iter().take(member_limit) {
         read_package_member(root, &member, &mut scan);
     }
     if total > member_limit {
@@ -538,28 +561,42 @@ fn has_wildcard(segment: &str) -> bool {
 }
 
 /// Matches one path segment against a pattern of literals, `*` and `?`.
+///
+/// Works on UTF-8 byte offsets into the two string slices, so each call
+/// makes no heap allocation and `?` still matches exactly one Unicode
+/// scalar value.
 fn match_segment(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
     let (mut p, mut t) = (0usize, 0usize);
-    let (mut star, mut mark) = (None, 0usize);
+    // Byte offset just after the last `*` in the pattern, and the byte
+    // offset in `text` from which that `*` started matching.
+    let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) && pattern[p] != '*' {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some(p);
-            mark = t;
-            p += 1;
-        } else if let Some(s) = star {
-            p = s + 1;
-            mark += 1;
-            t = mark;
-        } else {
-            return false;
+        let text_char = text[t..].chars().next().expect("t is a char boundary");
+        match pattern[p..].chars().next() {
+            Some('*') => {
+                star = Some((p + 1, t));
+                p += 1;
+            }
+            Some(pattern_char) if pattern_char == '?' || pattern_char == text_char => {
+                p += pattern_char.len_utf8();
+                t += text_char.len_utf8();
+            }
+            _ => match star {
+                Some((star_pattern, star_text)) => {
+                    let skipped = text[star_text..]
+                        .chars()
+                        .next()
+                        .expect("star_text <= t < text.len()");
+                    let next_text = star_text + skipped.len_utf8();
+                    star = Some((star_pattern, next_text));
+                    p = star_pattern;
+                    t = next_text;
+                }
+                None => return false,
+            },
         }
     }
-    while p < pattern.len() && pattern[p] == '*' {
+    while p < pattern.len() && pattern[p..].starts_with('*') {
         p += 1;
     }
     p == pattern.len()

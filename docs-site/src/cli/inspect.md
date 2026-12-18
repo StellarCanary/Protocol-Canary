@@ -158,7 +158,7 @@ stellar-canary inspect --fixtures-dir ProtocolCanary-Fixtures/protocol-28 --prot
   },
   "fingerprint": {
     "fingerprintVersion": 1,
-    "detector": 1,
+    "detector": 2,
     "digest": "sha256:859e9ac27cdbe3ee8bbaac66355d2e4ab98879e7c27f5d8a099e5a34ec0144bc",
     "inputs": 1
   }

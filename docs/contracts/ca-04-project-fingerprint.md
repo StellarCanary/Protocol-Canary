@@ -108,7 +108,7 @@ Consequences of the construction:
 Within `inspect --format json` (CA-03):
 
 ```json
-"fingerprint": { "fingerprintVersion": 1, "detector": 1, "digest": "sha256:<64 hex>", "inputs": 2 }
+"fingerprint": { "fingerprintVersion": 1, "detector": 2, "digest": "sha256:<64 hex>", "inputs": 2 }
 ```
 
 `inputs` counts the `manifest`, `unreadable` and `artifact` lines. With

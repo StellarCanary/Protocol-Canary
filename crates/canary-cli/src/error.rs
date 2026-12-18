@@ -20,9 +20,75 @@ pub fn format_error(err: &CanaryError) -> String {
     }
 }
 
-/// Prints `err` to stderr in [`format_error`]'s format.
+/// Whether the environment asks for colour to be dropped: `NO_COLOR` set
+/// to a non-empty value, per <https://no-color.org>. An empty value is
+/// ignored, matching `canary-report`'s terminal renderer.
+pub fn no_color_from_env() -> bool {
+    std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+}
+
+/// Removes ANSI escape sequences (CSI and OSC) from `text`, leaving the
+/// visible text. Renderer-owned colour is the only source of such
+/// sequences today, so this is a guarantee for the `--no-color` /
+/// `NO_COLOR` path rather than a cleanup of existing output.
+pub fn strip_ansi_sequences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                // CSI: parameter/intermediate bytes until a final byte
+                // in `@`..=`~`.
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                // OSC: until BEL, or ESC followed by `\`.
+                let mut previous_was_escape = false;
+                for next in chars.by_ref() {
+                    if next == '\u{7}' || (previous_was_escape && next == '\\') {
+                        break;
+                    }
+                    previous_was_escape = next == '\u{1b}';
+                }
+            }
+            Some(_) | None => {
+                // A lone ESC or a two-character escape: drop it.
+            }
+        }
+    }
+    out
+}
+
+/// Renders `err` like [`format_error`], stripped of ANSI escape sequences
+/// when `color_on` is false.
+pub fn format_error_with_color(err: &CanaryError, color_on: bool) -> String {
+    let rendered = format_error(err);
+    if color_on {
+        rendered
+    } else {
+        strip_ansi_sequences(&rendered)
+    }
+}
+
+/// Prints `err` to stderr in [`format_error`]'s format, honouring an
+/// explicit colour decision: with `color_on` false the rendering has
+/// no ANSI escape sequences.
+pub fn print_error_with_color(err: &CanaryError, color_on: bool) {
+    eprintln!("{}", format_error_with_color(err, color_on));
+}
+
+/// Prints `err` to stderr in [`format_error`]'s format, dropping ANSI
+/// escape sequences when `NO_COLOR` is set to a non-empty value.
 pub fn print_error(err: &CanaryError) {
-    eprintln!("{}", format_error(err));
+    print_error_with_color(err, !no_color_from_env());
 }
 
 /// A troubleshooting hint for a known error message, or `None`.
@@ -247,6 +313,39 @@ mod tests {
         );
         assert!(!rendered.contains("Hint:"), "{rendered}");
         assert_eq!(rendered.lines().count(), 1, "{rendered}");
+    }
+
+    #[test]
+    fn stripping_ansi_sequences_leaves_only_the_visible_text() {
+        let colored = "error: \u{1b}[1;31mred\u{1b}[0m plain \u{1b}]0;title\u{7}after\u{1b}[2K!";
+        assert_eq!(
+            strip_ansi_sequences(colored),
+            "error: red plain after!",
+            "CSI and OSC sequences are removed, visible text is kept verbatim"
+        );
+        assert_eq!(
+            strip_ansi_sequences("plain text"),
+            "plain text",
+            "text without escapes is unchanged"
+        );
+        assert_eq!(
+            strip_ansi_sequences("trailing\u{1b}[31"),
+            "trailing",
+            "an unterminated sequence at end of input is dropped, not kept"
+        );
+    }
+
+    /// Issue #925: with colour off, an error whose message itself carries
+    /// escape sequences prints as plain text; with colour on, the existing
+    /// rendering is untouched.
+    #[test]
+    fn a_no_color_error_rendering_drops_ansi_sequences() {
+        let rendered = format_error_with_color(&err("bad \u{1b}[31mred\u{1b}[0m value"), false);
+        assert!(!rendered.contains('\u{1b}'), "{rendered:?}");
+        assert!(rendered.contains("bad red value"), "{rendered}");
+
+        let colored = format_error_with_color(&err("bad \u{1b}[31mred\u{1b}[0m value"), true);
+        assert!(colored.contains('\u{1b}'), "{colored:?}");
     }
 
     #[test]

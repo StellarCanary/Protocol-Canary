@@ -318,6 +318,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                             dep_names.dedup();
                             manifests.push(ProjectManifest {
                                 dependency_names: dep_names,
+                                source_file: "go.mod".to_string(),
                             });
                         }
                         Err(err) => {
@@ -375,6 +376,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                             dep_names.dedup();
                             manifests.push(ProjectManifest {
                                 dependency_names: dep_names,
+                                source_file: "pyproject.toml".to_string(),
                             });
                         }
                         Err(err) => {
@@ -430,6 +432,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                 dep_names.dedup();
                 manifests.push(ProjectManifest {
                     dependency_names: dep_names,
+                    source_file: req_rel.clone(),
                 });
             }
         }

@@ -11,6 +11,14 @@ use std::path::Path;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ProjectManifest {
     pub dependency_names: Vec<String>,
+    /// The manifest file this manifest was read from, as a root-relative
+    /// path with `/` separators (e.g. `Cargo.toml` or
+    /// `contracts/token/Cargo.toml`), or the bare file name for a manifest
+    /// parsed from raw text (`package.json`, `go.mod`, ...). Empty when the
+    /// caller constructed the manifest without a file (raw-text parsers
+    /// always set the canonical name for their format); capability
+    /// evidence falls back to a generic label in that case.
+    pub source_file: String,
 }
 
 impl ProjectManifest {
@@ -50,6 +58,7 @@ impl ProjectManifest {
     ///
     /// let manifest = ProjectManifest {
     ///     dependency_names: vec!["stellar-rpc-client".to_string()],
+    ///     source_file: "Cargo.toml".to_string(),
     /// };
     ///
     /// // One match among several is enough.
@@ -96,7 +105,10 @@ pub(crate) fn parse_cargo_manifest(raw: &str) -> Option<ProjectManifest> {
     dependency_names.sort();
     dependency_names.dedup();
 
-    Some(ProjectManifest { dependency_names })
+    Some(ProjectManifest {
+        dependency_names,
+        source_file: "Cargo.toml".to_string(),
+    })
 }
 
 /// One declared dependency along with its manifest section.
@@ -151,7 +163,10 @@ pub fn read_package_json(root: &Path) -> Option<ProjectManifest> {
     dependency_names.sort();
     dependency_names.dedup();
 
-    Some(ProjectManifest { dependency_names })
+    Some(ProjectManifest {
+        dependency_names,
+        source_file: "package.json".to_string(),
+    })
 }
 
 /// Parses `package.json` text into declared dependencies with their section names.
@@ -639,7 +654,10 @@ pub fn parse_go_mod(raw: &str) -> Result<ProjectManifest, GoModError> {
     let mut dependency_names: Vec<String> = deps.into_iter().map(|d| d.name).collect();
     dependency_names.sort();
     dependency_names.dedup();
-    Ok(ProjectManifest { dependency_names })
+    Ok(ProjectManifest {
+        dependency_names,
+        source_file: "go.mod".to_string(),
+    })
 }
 
 /// Reads and parses `<root>/go.mod`, if present.
@@ -710,6 +728,7 @@ pub fn parse_requirements_txt(raw: &str) -> Vec<String> {
 pub fn parse_requirements_manifest(raw: &str) -> ProjectManifest {
     ProjectManifest {
         dependency_names: parse_requirements_txt(raw),
+        source_file: "requirements.txt".to_string(),
     }
 }
 
@@ -728,9 +747,17 @@ pub fn parse_requirements_dependencies(raw: &str) -> Vec<ManifestDep> {
 }
 
 /// Reads and parses a requirements file at `path`, if readable.
+///
+/// The manifest's `source_file` is the file name of `path` (for example
+/// `prod.txt` for `<root>/requirements/prod.txt`), falling back to
+/// `requirements.txt` when the path has no file name.
 pub fn read_requirements_manifest(path: &Path) -> Option<ProjectManifest> {
     let raw = std::fs::read_to_string(path).ok()?;
-    Some(parse_requirements_manifest(&raw))
+    let mut manifest = parse_requirements_manifest(&raw);
+    if let Some(file_name) = path.file_name() {
+        manifest.source_file = file_name.to_string_lossy().into_owned();
+    }
+    Some(manifest)
 }
 
 /// Reads and parses `<root>/requirements.txt`, if present.
@@ -774,7 +801,10 @@ pub fn parse_pyproject_manifest(raw: &str) -> Option<ProjectManifest> {
     let mut dependency_names: Vec<String> = deps.into_iter().map(|d| d.name).collect();
     dependency_names.sort();
     dependency_names.dedup();
-    Some(ProjectManifest { dependency_names })
+    Some(ProjectManifest {
+        dependency_names,
+        source_file: "pyproject.toml".to_string(),
+    })
 }
 
 /// Parses `pyproject.toml` text into declared dependencies with their section names.
@@ -913,6 +943,7 @@ mod tests {
         );
 
         let manifest = read_cargo_manifest(&dir.path).expect("manifest");
+        assert_eq!(manifest.source_file, "Cargo.toml");
         assert!(manifest.has_dependency("soroban-sdk"));
         assert!(manifest.has_dependency("stellar-xdr"));
         assert!(!manifest.has_dependency("nonexistent"));
@@ -935,6 +966,7 @@ mod tests {
         );
 
         let manifest = read_package_json(&dir.path).expect("manifest");
+        assert_eq!(manifest.source_file, "package.json");
         assert!(manifest.has_dependency("@stellar/stellar-sdk"));
         assert!(manifest.has_dependency("typescript"));
         assert!(!manifest.has_dependency("nonexistent"));
@@ -972,6 +1004,7 @@ mod tests {
     fn has_any_dependency_matches_if_one_name_is_present() {
         let manifest = ProjectManifest {
             dependency_names: vec!["stellar-rpc-client".to_string()],
+            source_file: "Cargo.toml".to_string(),
         };
         assert!(manifest.has_any_dependency(&["stellar-sdk", "stellar-rpc-client"]));
         assert!(!manifest.has_any_dependency(&["soroban-sdk"]));

@@ -4,7 +4,30 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Global `--no-color` flag — accepted before or after any subcommand —
+  and support for a non-empty `NO_COLOR` environment variable, in the
+  `canary-cli` terminal reports and error printing (#925). Machine-readable
+  formats are unchanged.
+- `stellar-canary lock --project-root <PATH>`, matching the other
+  commands; `lock` now also resolves the fixture directory through the
+  configuration cascade (`--fixtures-dir`, then `fixtures_dir` in
+  `.stellar-canary.toml`, then the default `fixtures`) instead of always
+  using a literal `fixtures` directory (#924).
+
 ### Fixed
+
+- `stellar-canary check --rpc-timeout` now bounds the initial
+  `getNetwork` network-identity probe as well as fixture execution; the
+  probe previously kept the RPC client's hardcoded 10-second default
+  (#923).
+- Capability evidence from `detect_capabilities_models` now names the
+  actual manifest file (for example `Cargo.toml` or
+  `contracts/token/Cargo.toml`) in `CapabilityEvidence::source_file`
+  instead of the generic label `manifest`, and the function is covered
+  by unit tests for multiple manifests, deduplication, and WASM
+  evidence (#922).
 
 - `stellar-canary inspect --format json` reports `config.path` for an explicit
   `--config` that contains `..` but stays inside the project root, such as

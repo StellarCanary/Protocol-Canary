@@ -9,6 +9,7 @@ Run compatibility checks against the current project
 Usage: stellar-canary check [OPTIONS]
 
 Options:
+      --no-color                     Disable ANSI colour in terminal and error output
       --protocol <PROTOCOL>          Target protocol version (overrides configuration)
       --network <NETWORK>            Network to run live checks against [default: testnet]
       --rpc-url <RPC_URL>            RPC endpoint to use for live checks
@@ -36,6 +37,13 @@ Options:
       --locked                       Require .stellar-canary.lock to exist and its pinned fixtures.packDigest to match the current fixture pack (exit code 2 otherwise)
   -h, --help                         Print help
 ```
+
+`--rpc-timeout` bounds every RPC request in the run, including the
+initial `getNetwork` network-identity probe and each fixture call;
+`--rpc-max-retries` and `--rpc-retry-delay-ms` apply to the probe as
+well. The global `--no-color` flag (or a non-empty `NO_COLOR`) keeps
+terminal-format output and error printing free of ANSI colour
+sequences; see [CLI overview](./overview.md#colour).
 
 ## Protocol selection
 

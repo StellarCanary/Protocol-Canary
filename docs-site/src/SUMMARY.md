@@ -23,6 +23,7 @@
   - [fixture-pack](./cli/fixture-pack.md)
 - [Exit Codes](./exit-codes.md)
 - [Protocol 28](./protocol-28.md)
+- [Protocol 30](./protocol-30.md)
 - [Fixtures](./fixtures-guide.md)
   - [Authoring a Fixture](./fixture-authoring.md)
 - [JSON Report](./json-report.md)

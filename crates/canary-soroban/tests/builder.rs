@@ -677,12 +677,53 @@ fn input_order_does_not_change_the_encoding() {
 }
 
 #[test]
-fn duplicate_map_keys_are_rejected() {
+fn duplicate_u32_map_keys_are_rejected_with_the_key_description() {
     let err = build_err(vec![ScValInput::Map(vec![
-        (ScValInput::U32(1), ScValInput::U32(1)),
-        (ScValInput::U32(1), ScValInput::U32(2)),
+        (ScValInput::U32(7), ScValInput::U32(1)),
+        (ScValInput::U32(7), ScValInput::U32(2)),
     ])]);
-    assert!(matches!(err, BuilderError::DuplicateMapKey), "{err:?}");
+    match &err {
+        BuilderError::DuplicateMapKey { key } => {
+            assert!(key.contains("U32") && key.contains('7'), "{key}");
+        }
+        other => panic!("expected DuplicateMapKey, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(message.contains("duplicate key"), "{message}");
+    assert!(message.contains('7'), "{message}");
+}
+
+#[test]
+fn duplicate_symbol_map_keys_are_rejected_with_the_key_description() {
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Symbol("dup".to_string()), ScValInput::U32(1)),
+        (ScValInput::Symbol("dup".to_string()), ScValInput::U32(2)),
+    ])]);
+    match &err {
+        BuilderError::DuplicateMapKey { key } => {
+            assert!(key.contains("Symbol") && key.contains("dup"), "{key}");
+        }
+        other => panic!("expected DuplicateMapKey, got {other:?}"),
+    }
+    assert!(err.to_string().contains("dup"), "{err}");
+}
+
+#[test]
+fn duplicate_address_map_keys_are_rejected_with_the_key_description() {
+    let address = contract_strkey(7);
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Address(address.clone()), ScValInput::U32(1)),
+        (ScValInput::Address(address.clone()), ScValInput::U32(2)),
+    ])]);
+    match &err {
+        BuilderError::DuplicateMapKey { key } => {
+            assert!(key.contains(&address), "{key}");
+        }
+        other => panic!("expected DuplicateMapKey, got {other:?}"),
+    }
+    let message = err.to_string();
+    assert!(message.contains("duplicate key"), "{message}");
+    assert!(message.contains(&address), "{message}");
 }
 
 #[test]

@@ -825,6 +825,12 @@ impl HttpRpcClient {
                 message: format!("server returned status {}", response.status()),
             });
         }
+        if !response.status().is_success() {
+            return Err(RpcError::InvalidResponse {
+                method: method.to_string(),
+                reason: format!("endpoint returned HTTP status {}", response.status()),
+            });
+        }
 
         let text = read_body_capped(response, method).await?;
 

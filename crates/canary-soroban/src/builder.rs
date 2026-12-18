@@ -116,9 +116,10 @@ pub enum BuilderError {
     RecursionDepthExceeded { limit: usize },
 
     /// A `Map` argument has two entries with the same key. Soroban maps are
-    /// keyed collections, so a repeated key is ambiguous.
-    #[error("duplicate key in map argument")]
-    DuplicateMapKey,
+    /// keyed collections, so a repeated key is ambiguous. `key` holds a
+    /// deterministic description of the repeated key.
+    #[error("duplicate key in map argument: {key}")]
+    DuplicateMapKey { key: String },
 
     /// The transaction is structurally invalid, for example because it has
     /// no operations.
@@ -517,6 +518,19 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
     }
 }
 
+/// Returns a deterministic, human-readable description of a map key for the
+/// duplicate-key diagnostic. Addresses render as their strkey form, and the
+/// remaining scalar variants use their XDR debug representation.
+fn describe_map_key(key: &ScVal) -> String {
+    match key {
+        ScVal::Symbol(symbol) => format!("Symbol({:?})", symbol.to_string()),
+        ScVal::String(value) => format!("String({:?})", value.to_string()),
+        ScVal::U32(value) => format!("U32({value})"),
+        ScVal::Address(address) => format!("Address({address})"),
+        other => format!("{other:?}"),
+    }
+}
+
 fn to_scval(input: &ScValInput) -> Result<ScVal, BuilderError> {
     to_scval_nested(input, 0)
 }
@@ -555,8 +569,10 @@ fn to_scval_nested(input: &ScValInput, depth: usize) -> Result<ScVal, BuilderErr
                 });
             }
             converted.sort_by(|a, b| a.key.cmp(&b.key));
-            if converted.windows(2).any(|pair| pair[0].key == pair[1].key) {
-                return Err(BuilderError::DuplicateMapKey);
+            if let Some(pair) = converted.windows(2).find(|pair| pair[0].key == pair[1].key) {
+                return Err(BuilderError::DuplicateMapKey {
+                    key: describe_map_key(&pair[0].key),
+                });
             }
             let map = VecM::try_from(converted)
                 .map_err(|e| BuilderError::InvalidArgument(e.to_string()))?;

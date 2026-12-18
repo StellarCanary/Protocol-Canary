@@ -2,7 +2,7 @@
 
 Stated plainly, not hidden:
 
-- **Fixture coverage is not complete Protocol 28 coverage.** The
+- **Fixture coverage is not complete protocol coverage.** The
   `protocol-28` pack at revision
   [`e9d098d`](https://github.com/StellarCanary/ProtocolCanary-Fixtures/tree/e9d098df7931a9b94b183c6af807a58336b7b322/protocol-28)
   holds 93 fixture definitions (86 XDR, 2 RPC, 5 Soroban). That is pack
@@ -40,6 +40,9 @@ Stated plainly, not hidden:
   current pack was verified against Testnet only; running against
   mainnet requires explicit `--network mainnet --rpc-url <endpoint>`
   configuration.
-- **Only Protocol 28 is supported.** There is no Protocol 29 (or earlier,
+- **Protocol 28 is the only released, live-verified fixture pack.**
+  Protocol 30 has offline/local conformance for CAP-84, CAP-87, and CAP-88
+  only, with no live RPC or Soroban simulation claim; see
+  [Protocol 30](./protocol-30.md). There is no Protocol 29 (or earlier,
   beyond an unpopulated `protocol-27/` placeholder pack) support in any
   released version.

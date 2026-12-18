@@ -94,6 +94,10 @@ pub struct ProjectSection {
     /// `"generic-stellar"` or `"unknown"` (the five [`ProjectType`] names,
     /// used as a user-declared override). Defaults to `"auto"`; any other
     /// string is rejected at parse time.
+    ///
+    /// Matching is exact and case-sensitive: every value is a lowercase
+    /// string, so `"Soroban"`, `"AUTO"` and `"Rpc-Consumer"` are rejected,
+    /// and so is a value with surrounding whitespace.
     #[serde(rename = "type", default)]
     pub project_type: ProjectTypeSetting,
 }
@@ -395,5 +399,168 @@ mod tests {
     fn unknown_project_type_string_is_rejected() {
         let result: Result<ProjectTypeSetting, _> = serde_json::from_str("\"not-a-type\"");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn project_type_values_are_case_sensitive_lowercase() {
+        for rejected in [
+            "Soroban",
+            "SOROBAN",
+            "AUTO",
+            "Auto",
+            "Rpc-Consumer",
+            "Stellar-SDK",
+            "Generic-Stellar",
+            "UNKNOWN",
+            " soroban",
+            "soroban ",
+            "",
+        ] {
+            assert_eq!(
+                ProjectTypeSetting::from_str(rejected),
+                None,
+                "{rejected:?} must be rejected"
+            );
+        }
+        assert_eq!(
+            ProjectTypeSetting::from_str("soroban"),
+            Some(ProjectTypeSetting::Explicit(ProjectType::Soroban))
+        );
+        assert_eq!(
+            ProjectTypeSetting::from_str("auto"),
+            Some(ProjectTypeSetting::Auto)
+        );
+    }
+
+    #[test]
+    fn a_capitalized_project_type_in_toml_is_rejected_with_the_expected_values() {
+        for raw in ["Soroban", "AUTO"] {
+            let toml_text = format!("type = \"{raw}\"\n");
+            let error = toml::from_str::<ProjectSection>(&toml_text).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("invalid project type"), "{message}");
+            assert!(message.contains(raw), "{message}");
+            assert!(message.contains("\"soroban\""), "{message}");
+        }
+        let accepted = toml::from_str::<ProjectSection>("type = \"soroban\"\n").unwrap();
+        assert_eq!(
+            accepted.project_type,
+            ProjectTypeSetting::Explicit(ProjectType::Soroban)
+        );
+    }
+
+    const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn assert_unknown_field<T: std::fmt::Debug + serde::de::DeserializeOwned>(
+        valid: &str,
+        key: &str,
+    ) {
+        toml::from_str::<T>(valid).unwrap_or_else(|e| panic!("control input must parse: {e}"));
+        let with_unknown = format!("{valid}\n{key} = 1\n");
+        let error = toml::from_str::<T>(&with_unknown)
+            .expect_err("an unknown key must be rejected, not ignored");
+        let message = error.to_string();
+        assert!(
+            message.contains("unknown field") && message.contains(key),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn config_file_rejects_unknown_keys() {
+        assert_unknown_field::<ConfigFile>("version = 1\nprotocol = 28", "bogus");
+        // A misspelling of a real key is an unknown key, not a silent default.
+        assert_unknown_field::<ConfigFile>("version = 1\nprotocol = 28", "rpc_urls");
+    }
+
+    #[test]
+    fn project_section_rejects_unknown_keys() {
+        assert_unknown_field::<ProjectSection>("type = \"auto\"", "bogus");
+    }
+
+    #[test]
+    fn tests_section_rejects_unknown_keys() {
+        assert_unknown_field::<TestsSection>("xdr = true", "bogus");
+        assert_unknown_field::<TestsSection>("rpc = false", "sorobann");
+    }
+
+    #[test]
+    fn policy_section_rejects_unknown_keys() {
+        assert_unknown_field::<PolicySection>("warnings_are_failures = true", "bogus");
+        assert_unknown_field::<PolicySection>("", "warnings_are_failure");
+    }
+
+    #[test]
+    fn unknown_keys_inside_nested_config_tables_are_rejected_too() {
+        for table in ["project", "tests", "policy"] {
+            let text = format!("version = 1\nprotocol = 28\n\n[{table}]\nbogus = 1\n");
+            let error = toml::from_str::<ConfigFile>(&text).unwrap_err().to_string();
+            assert!(
+                error.contains("unknown field `bogus`"),
+                "[{table}]: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_file_rejects_unknown_keys() {
+        let valid = format!(
+            "lockVersion = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\n"
+        );
+        toml::from_str::<LockFile>(&valid).expect("control lockfile must parse");
+        // An unknown top-level key must be placed before the first table.
+        let top_level = format!("bogus = 1\n{valid}");
+        let error = toml::from_str::<LockFile>(&top_level)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `bogus`"), "{error}");
+    }
+
+    #[test]
+    fn lock_tool_rejects_unknown_keys() {
+        assert_unknown_field::<LockTool>("version = \"1.2.3\"", "bogus");
+    }
+
+    #[test]
+    fn lock_fixtures_rejects_unknown_keys() {
+        let valid = format!("protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1");
+        assert_unknown_field::<LockFixtures>(&valid, "bogus");
+        assert_unknown_field::<LockFixtures>(&valid, "packdigest");
+    }
+
+    #[test]
+    fn unknown_keys_inside_lock_tables_are_rejected_through_the_lock_file() {
+        let tool = format!(
+            "lockVersion = 1\n\n[tool]\nversion = \"1.0.0\"\nbogus = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\n"
+        );
+        let fixtures = format!(
+            "lockVersion = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nbogus = 1\n"
+        );
+        for text in [tool, fixtures] {
+            let error = toml::from_str::<LockFile>(&text).unwrap_err().to_string();
+            assert!(error.contains("unknown field `bogus`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn lock_source_as_str_is_the_spelling_used_in_the_file() {
+        assert_eq!(LockSource::Directory.as_str(), "directory");
+        assert_eq!(LockSource::Release.as_str(), "release");
+    }
+
+    #[test]
+    fn lock_source_as_str_matches_what_the_parser_accepts() {
+        for source in [LockSource::Directory, LockSource::Release] {
+            let text = format!(
+                "protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nsource = \"{}\"\n",
+                source.as_str()
+            );
+            let fixtures: LockFixtures = toml::from_str(&text).unwrap();
+            assert_eq!(fixtures.source, Some(source));
+        }
+        let wrong_case = format!(
+            "protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nsource = \"Directory\"\n"
+        );
+        assert!(toml::from_str::<LockFixtures>(&wrong_case).is_err());
     }
 }

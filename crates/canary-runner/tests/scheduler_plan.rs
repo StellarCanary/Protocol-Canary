@@ -15,8 +15,8 @@
 use canary_core::{Capability, ProjectContext, ProjectType, ProtocolVersion, SkipCode, Surface};
 use canary_fixtures::LoadedFixture;
 use canary_runner::scheduler::{
-    build_plan, build_plan_with, CompatibilityPlan, EnabledSurfaces, NetworkMode, SkipCause,
-    SkippedFixture,
+    build_plan, build_plan_with, explain_empty_plan, CompatibilityPlan, EnabledSurfaces,
+    NetworkMode, SkipCause, SkippedFixture,
 };
 use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract};
 
@@ -522,4 +522,165 @@ fn capability_filtering_never_produces_an_empty_plan_without_a_skip_reason() {
             assert!(!skipped.fixture_id.is_empty());
         }
     }
+}
+
+// -- Empty fixture slice and explain_empty_plan ----------------------------
+
+#[test]
+fn an_empty_fixture_slice_builds_an_empty_plan_in_every_mode() {
+    for mode in [NetworkMode::Live, offline()] {
+        let plan = build_plan_with(&[], ProtocolVersion(28), all_enabled(), &project(), mode)
+            .expect("planning zero fixtures is not an error");
+
+        assert_eq!(plan.applicable_count(), 0, "{mode:?}");
+        assert!(plan.xdr.is_empty() && plan.rpc.is_empty() && plan.soroban.is_empty());
+        assert!(
+            plan.skipped.is_empty(),
+            "with nothing loaded there is nothing to skip: {:?}",
+            plan.skipped
+        );
+    }
+}
+
+#[test]
+fn explain_empty_plan_for_no_fixtures_distinguishes_a_missing_directory() {
+    let plan = build_plan_with(
+        &[],
+        ProtocolVersion(28),
+        all_enabled(),
+        &project(),
+        NetworkMode::Live,
+    )
+    .expect("planning succeeds");
+
+    let missing = std::env::temp_dir().join("scheduler-plan-no-such-fixtures-dir");
+    assert!(!missing.exists());
+    let message = explain_empty_plan(&plan, &[], ProtocolVersion(28), &missing);
+    assert!(message.starts_with("no checks ran: "), "{message}");
+    assert!(message.contains("does not exist"), "{message}");
+    assert!(message.contains("--fixtures-dir"), "{message}");
+    assert!(
+        !message.contains("were skipped"),
+        "an empty slice has no skip causes to report: {message}"
+    );
+
+    let existing = std::env::temp_dir();
+    let message = explain_empty_plan(&plan, &[], ProtocolVersion(28), &existing);
+    assert!(
+        message.contains("no fixture files (*.toml) were found"),
+        "{message}"
+    );
+    assert!(!message.contains("does not exist"), "{message}");
+}
+
+#[test]
+fn explain_empty_plan_reports_each_combined_skip_cause() {
+    let capability_toml = format!(
+        "id = \"p28-xdr-needs-capability\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"c\"\ndescription = \"d\"\nrequired_capabilities = [\"soroban-contract\"]\n{XDR_BODY}"
+    );
+    let needs_capability = canary_fixtures::parse_fixture_str(
+        &capability_toml,
+        std::path::Path::new("capability.toml"),
+    )
+    .expect("the capability fixture parses");
+
+    let fixtures = vec![
+        // Offline: RPC is enabled but the run is offline.
+        rpc_fixture("p28-rpc-offline-cause"),
+        // SurfaceDisabled: Soroban is switched off below.
+        soroban_fixture("p28-soroban-disabled-cause"),
+        // MissingCapability: the project declares no capabilities.
+        needs_capability,
+        // ProtocolMismatch: two fixtures for other protocols.
+        loaded("p27-xdr-mismatch-a", 27, "xdr", XDR_BODY),
+        loaded("p26-xdr-mismatch-b", 26, "xdr", XDR_BODY),
+    ];
+    let enabled = EnabledSurfaces {
+        xdr: true,
+        rpc: true,
+        soroban: false,
+    };
+
+    let plan = build_plan_with(
+        &fixtures,
+        ProtocolVersion(28),
+        enabled,
+        &project(),
+        offline(),
+    )
+    .expect("planning succeeds");
+
+    assert_eq!(plan.applicable_count(), 0);
+    assert_eq!(
+        causes(&plan),
+        [
+            SkipCause::Offline,
+            SkipCause::SurfaceDisabled,
+            SkipCause::MissingCapability,
+            SkipCause::ProtocolMismatch,
+            SkipCause::ProtocolMismatch,
+        ]
+    );
+
+    let message = explain_empty_plan(
+        &plan,
+        &fixtures,
+        ProtocolVersion(28),
+        std::path::Path::new("."),
+    );
+    assert!(
+        message.starts_with("no checks ran: all 5 loaded fixtures were skipped."),
+        "{message}"
+    );
+    assert!(message.contains("2 target another protocol"), "{message}");
+    assert!(
+        message.contains("this run targets protocol 28"),
+        "{message}"
+    );
+    assert!(
+        message.contains("fixtures target protocol 26, 27"),
+        "protocols are sorted and deduplicated: {message}"
+    );
+    assert!(
+        message.contains("1 are on a surface that is disabled in configuration"),
+        "{message}"
+    );
+    assert!(
+        message.contains("1 require a capability this project does not declare"),
+        "{message}"
+    );
+    assert!(
+        message.contains("1 require network access and were skipped because --offline was given"),
+        "{message}"
+    );
+    // The fixtures directory is irrelevant once fixtures were loaded.
+    assert!(!message.contains("--fixtures-dir"), "{message}");
+}
+
+#[test]
+fn explain_empty_plan_omits_causes_that_did_not_occur() {
+    let fixtures = vec![rpc_fixture("p28-rpc-only-offline")];
+    let plan = build_plan_with(
+        &fixtures,
+        ProtocolVersion(28),
+        all_enabled(),
+        &project(),
+        offline(),
+    )
+    .expect("planning succeeds");
+
+    let message = explain_empty_plan(
+        &plan,
+        &fixtures,
+        ProtocolVersion(28),
+        std::path::Path::new("."),
+    );
+    assert!(
+        message.contains("all 1 loaded fixtures were skipped"),
+        "{message}"
+    );
+    assert!(message.contains("--offline"), "{message}");
+    assert!(!message.contains("another protocol"), "{message}");
+    assert!(!message.contains("disabled"), "{message}");
+    assert!(!message.contains("capability"), "{message}");
 }

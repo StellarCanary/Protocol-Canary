@@ -449,3 +449,21 @@ test("denied localStorage falls back to the system theme instead of crashing", a
   assert.equal(out.textCalls, 1);
   assert.equal(stub2.byId("result").hidden, false);
 });
+
+test("hostile Git context and build commit stay inert text in the summary facts", async () => {
+  const branch = "<img src=x onerror=alert('branch')>";
+  const commit = "<script>alert('commit')</script>";
+  const build = "javascript:alert('build')";
+  const stub = createStubDom();
+  stub.runApp();
+  await loadReport(stub, JSON.stringify(maliciousReport({
+    git: { branch, commit, isDirty: true },
+    run: { toolBuildCommit: build },
+  })));
+
+  const values = stub.byId("facts").children.map((cell) => cell.textContent);
+  for (const value of [branch, commit + " (dirty)", build]) {
+    assert.ok(values.includes(value), "shown verbatim as text: " + value);
+  }
+  assert.ok(!stub.createdTags.has("img") && !stub.createdTags.has("script"));
+});

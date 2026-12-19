@@ -142,6 +142,22 @@ impl VerificationRecord {
         if self.method.is_live() && self.network.is_none() {
             return Err("network is required for live verification methods");
         }
+        if let Some(network) = &self.network {
+            if network.name.trim().is_empty() {
+                return Err("network.name must not be empty");
+            }
+            if network.passphrase.trim().is_empty() {
+                return Err("network.passphrase must not be empty");
+            }
+        }
+        if let Some(verifier) = &self.verifier {
+            if verifier.name.trim().is_empty() {
+                return Err("verifier.name must not be empty");
+            }
+            if verifier.version.trim().is_empty() {
+                return Err("verifier.version must not be empty");
+            }
+        }
         if let Some(host) = &self.endpoint_host {
             // A `:` means the value carries a port (or an unbracketed IPv6
             // address, which is not a bare host name either); CF-04 keeps
@@ -164,17 +180,15 @@ impl VerificationRecord {
     }
 }
 
-/// A structural check that `value` looks like an RFC 3339 UTC instant:
-/// `YYYY-MM-DDTHH:MM:SSZ`. Deliberately shape-only — CF-04 asks for the
-/// full instant, and validating the calendar belongs to a date library,
-/// not to fixture loading.
+/// Checks that `value` is an RFC 3339 UTC instant: `YYYY-MM-DDTHH:MM:SSZ`,
+/// with a real calendar date and in-range clock fields.
 fn is_rfc3339_utc(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 20 {
         return false;
     }
     let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
-    digits(0..4)
+    if !(digits(0..4)
         && bytes[4] == b'-'
         && digits(5..7)
         && bytes[7] == b'-'
@@ -185,7 +199,30 @@ fn is_rfc3339_utc(value: &str) -> bool {
         && digits(14..16)
         && bytes[16] == b':'
         && digits(17..19)
-        && bytes[19] == b'Z'
+        && bytes[19] == b'Z')
+    {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| -> u32 {
+        bytes[range]
+            .iter()
+            .fold(0, |acc, byte| acc * 10 + u32::from(byte - b'0'))
+    };
+    let year = number(0..4);
+    let month = number(5..7);
+    let day = number(8..10);
+    let hour = number(11..13);
+    let minute = number(14..16);
+    let second = number(17..19);
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap_year => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days_in_month).contains(&day) && hour <= 23 && minute <= 59 && second <= 59
 }
 
 #[cfg(test)]
@@ -245,6 +282,86 @@ mod tests {
         assert!(record.check("p28-rpc-1").is_err());
         record.checked_at = "2026-09-28T07:20:00Z".to_string();
         assert_eq!(record.check("p28-rpc-1"), Ok(()));
+    }
+
+    #[test]
+    fn checked_at_rejects_impossible_calendar_values() {
+        let mut record = record();
+        for bad in [
+            "9999-99-99T99:99:99Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-02-30T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+        ] {
+            record.checked_at = bad.to_string();
+            assert!(record.check("p28-rpc-1").is_err(), "{bad}");
+        }
+        for good in [
+            "2026-09-28T07:20:00Z",
+            "2024-02-29T23:59:59Z",
+            "2000-02-29T00:00:00Z",
+            "2026-12-31T23:59:59Z",
+        ] {
+            record.checked_at = good.to_string();
+            assert_eq!(record.check("p28-rpc-1"), Ok(()), "{good}");
+        }
+    }
+
+    #[test]
+    fn empty_network_and_verifier_metadata_is_rejected() {
+        let mut live = record();
+        live.method = VerificationMethod::LiveReadOnly;
+        live.network = Some(VerificationNetwork {
+            name: "testnet".to_string(),
+            passphrase: "Test SDF Network ; September 2015".to_string(),
+            observed_protocol: 28,
+        });
+        for empty in ["", "   ", "\t"] {
+            let mut bad = live.clone();
+            bad.network.as_mut().unwrap().name = empty.to_string();
+            assert_eq!(
+                bad.check("p28-rpc-1"),
+                Err("network.name must not be empty")
+            );
+            let mut bad = live.clone();
+            bad.network.as_mut().unwrap().passphrase = empty.to_string();
+            assert_eq!(
+                bad.check("p28-rpc-1"),
+                Err("network.passphrase must not be empty")
+            );
+            let mut bad = live.clone();
+            bad.verifier = Some(VerificationVerifier {
+                name: empty.to_string(),
+                version: "0.2.0".to_string(),
+            });
+            assert_eq!(
+                bad.check("p28-rpc-1"),
+                Err("verifier.name must not be empty")
+            );
+            let mut bad = live.clone();
+            bad.verifier = Some(VerificationVerifier {
+                name: "stellar-canary".to_string(),
+                version: empty.to_string(),
+            });
+            assert_eq!(
+                bad.check("p28-rpc-1"),
+                Err("verifier.version must not be empty")
+            );
+        }
+        let mut good = live;
+        good.verifier = Some(VerificationVerifier {
+            name: "stellar-canary".to_string(),
+            version: "0.2.0".to_string(),
+        });
+        assert_eq!(good.check("p28-rpc-1"), Ok(()));
     }
 
     #[test]

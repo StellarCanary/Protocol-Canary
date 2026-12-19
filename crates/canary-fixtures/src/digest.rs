@@ -130,17 +130,26 @@ pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
 
     // Distinct member paths -> absolute location, sorted by path bytes.
     let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
+    // Each `.toml` member's text, read and parsed once here and hashed from
+    // the same bytes below.
+    let mut toml_texts: BTreeMap<String, String> = BTreeMap::new();
     for (relative, absolute) in &tomls {
         members.insert(relative.clone(), absolute.clone());
-    }
-    for (relative, absolute) in &tomls {
+        let text = std::fs::read_to_string(absolute).map_err(|e| io_error(absolute, e))?;
+        let table: toml::Table =
+            text.parse()
+                .map_err(|e: toml::de::Error| PackError::InvalidToml {
+                    file: relative.clone(),
+                    message: e.message().to_string(),
+                })?;
         for field in ["input_file", "expected_file"] {
             if let Some((payload_rel, payload_abs)) =
-                resolve_payload(root, relative, absolute, field)?
+                resolve_payload(root, relative, field, &table)?
             {
                 members.insert(payload_rel, payload_abs);
             }
         }
+        toml_texts.insert(relative.clone(), text);
     }
 
     check_path_rules(members.keys())?;
@@ -166,7 +175,13 @@ pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
                 meta.len()
             )));
         }
-        let bytes = std::fs::read(absolute).map_err(|e| io_error(absolute, e))?;
+        let payload_bytes;
+        let bytes: &[u8] = if let Some(text) = toml_texts.get(relative) {
+            text.as_bytes()
+        } else {
+            payload_bytes = std::fs::read(absolute).map_err(|e| io_error(absolute, e))?;
+            &payload_bytes
+        };
         let size = bytes.len() as u64;
         total += size;
         if total > MAX_PACK_BYTES {
@@ -176,7 +191,7 @@ pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
         }
         files.push(PackFile {
             path: relative.clone(),
-            sha256: sha256_hex(&bytes),
+            sha256: sha256_hex(bytes),
             size,
         });
     }
@@ -233,21 +248,13 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, PackError> {
     Ok(segments.join("/"))
 }
 
-/// Resolves one `input_file`/`expected_file` value of a fixture file.
+/// Resolves one `input_file`/`expected_file` value of a parsed fixture file.
 fn resolve_payload(
     root: &Path,
     toml_rel: &str,
-    toml_abs: &Path,
     field: &'static str,
+    table: &toml::Table,
 ) -> Result<Option<(String, PathBuf)>, PackError> {
-    // Parsed per field; packs are small and bounded by `MAX_PACK_FILES`.
-    let text = std::fs::read_to_string(toml_abs).map_err(|e| io_error(toml_abs, e))?;
-    let table: toml::Table = text
-        .parse()
-        .map_err(|e: toml::de::Error| PackError::InvalidToml {
-            file: toml_rel.to_string(),
-            message: e.message().to_string(),
-        })?;
     let Some(value) = table.get(field) else {
         return Ok(None);
     };
@@ -344,7 +351,7 @@ fn check_path_rules<'a>(paths: impl Iterator<Item = &'a String>) -> Result<(), P
 /// Unicode case folding, approximated as upper-then-lower per character,
 /// which folds `ß` to `ss` as full case folding does. Used only to detect
 /// names that would collide on a case-insensitive file system.
-fn case_fold(text: &str) -> String {
+pub(crate) fn case_fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)

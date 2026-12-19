@@ -13,19 +13,20 @@
 //! and an [`Status::Error`] result is never stored.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use canary_core::{
-    CachePolicy, CacheStore, CompatibilityResult, ExecutionContext, FixtureStore, GitContext,
-    NetworkContext, NetworkName, ProjectContext, ProjectType, ProtocolVersion, ResultSource,
-    RunOptions, Status, Surface,
+    CachePolicy, CacheStore, CanaryError, CompatibilityResult, ExecutionContext, FixtureStore,
+    GitContext, NetworkContext, NetworkName, ProjectContext, ProjectType, ProtocolVersion,
+    ResultSource, RunOptions, Status, Surface,
 };
 use canary_fixtures::parse_fixture_str;
 use canary_rpc::RpcFixture;
+use canary_runner::execution::run_xdr_with;
 use canary_runner::{execute, CompatibilityPlan};
 use canary_soroban::SorobanFixture;
-use canary_xdr::XdrFixture;
+use canary_xdr::{XdrFixture, XdrRunner};
 use serde_json::{json, Value};
 use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract};
 use wiremock::matchers::{body_string_contains, method};
@@ -451,6 +452,72 @@ async fn xdr_decode_failure_is_a_fail() {
 
     assert_eq!(result.status, Status::Fail);
     assert_eq!(result.surface, Surface::Xdr);
+}
+
+/// An [`XdrRunner`] whose `run` always returns `Err`, the way a runner that
+/// cannot evaluate a fixture (for example an unsupported XDR type name) does.
+/// It counts its calls so a replay from the cache would be visible.
+struct FailingXdrRunner {
+    calls: AtomicUsize,
+}
+
+impl XdrRunner for FailingXdrRunner {
+    fn run(
+        &self,
+        _fixture: &XdrFixture,
+        _context: &ExecutionContext,
+    ) -> Result<CompatibilityResult, CanaryError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Err(CanaryError::Xdr(
+            "unsupported XDR type name \"NoSuchType\"".into(),
+        ))
+    }
+}
+
+#[test]
+fn an_xdr_runner_error_becomes_an_error_result_and_is_never_cached() {
+    let cache = TempCache::new("xdr-runner-err");
+    let runner = FailingXdrRunner {
+        calls: AtomicUsize::new(0),
+    };
+    // A valid fixture: XDR results are cacheable under the default policy, so
+    // an empty cache directory can only mean the error result was not stored.
+    let fixtures = [xdr_fixture(
+        "xdr-runner-err",
+        "decode-success",
+        VALID_STELLAR_VALUE,
+    )];
+    let context = context(cache.store(default_policy()));
+
+    let mut results = run_xdr_with(&runner, &fixtures, &context);
+    assert_eq!(results.len(), 1);
+    let result = results.remove(0);
+
+    assert_eq!(result.status, Status::Error);
+    assert_eq!(result.surface, Surface::Xdr);
+    assert_eq!(result.test_id, "xdr-runner-err");
+    assert_eq!(result.fixture_id.as_deref(), Some("xdr-runner-err"));
+    assert_eq!(result.source, ResultSource::Live);
+    assert!(
+        result.summary.contains("unsupported XDR type name")
+            || result
+                .details
+                .as_deref()
+                .is_some_and(|d| d.contains("unsupported XDR type name")),
+        "the runner's message must reach the result: {result:?}"
+    );
+    assert!(
+        cache.entries().is_empty(),
+        "an XDR error result must not be stored: {:?}",
+        cache.entries()
+    );
+
+    // Not cached means not replayed: the runner is consulted again.
+    let again = run_xdr_with(&runner, &fixtures, &context);
+    assert_eq!(again[0].status, Status::Error);
+    assert_eq!(again[0].source, ResultSource::Live);
+    assert_eq!(runner.calls.load(Ordering::Relaxed), 2);
+    assert!(cache.entries().is_empty());
 }
 
 #[tokio::test]

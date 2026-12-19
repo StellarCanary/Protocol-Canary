@@ -23,8 +23,10 @@ use canary_xdr::{
     encode_ledger_header, encode_transaction_envelope, DecodedValue, XdrDecodeError, XdrTypeName,
 };
 use stellar_xdr::{
-    ContractExecutable, Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, ReadXdr, ScVal,
-    StellarValue, TransactionEnvelope, WriteXdr,
+    AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
+    Hash, LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry,
+    MuxedAccount, OfferEntry, ReadXdr, ScVal, SignerKey, StellarValue, TransactionEnvelope,
+    TrustLineEntry, TtlEntry, WriteXdr,
 };
 
 fn to_base64(bytes: &[u8]) -> String {
@@ -133,8 +135,20 @@ fn every_supported_type_name_displays_and_parses_back() {
         XdrTypeName::ScVal,
         XdrTypeName::TransactionEnvelope,
         XdrTypeName::LedgerEntry,
+        XdrTypeName::LedgerKey,
         XdrTypeName::LedgerHeader,
         XdrTypeName::LedgerCloseMeta,
+        XdrTypeName::ConfigSettingEntry,
+        XdrTypeName::TtlEntry,
+        XdrTypeName::AccountEntry,
+        XdrTypeName::TrustLineEntry,
+        XdrTypeName::OfferEntry,
+        XdrTypeName::DataEntry,
+        XdrTypeName::ClaimableBalanceEntry,
+        XdrTypeName::LiquidityPoolEntry,
+        XdrTypeName::Asset,
+        XdrTypeName::MuxedAccount,
+        XdrTypeName::SignerKey,
     ] {
         let rendered = type_name.to_string();
         assert!(!rendered.is_empty());
@@ -152,8 +166,20 @@ fn an_unknown_type_name_is_rejected_with_the_supported_list() {
         "ScVal",
         "TransactionEnvelope",
         "LedgerEntry",
+        "LedgerKey",
         "LedgerHeader",
         "LedgerCloseMeta",
+        "ConfigSettingEntry",
+        "TtlEntry",
+        "AccountEntry",
+        "TrustLineEntry",
+        "OfferEntry",
+        "DataEntry",
+        "ClaimableBalanceEntry",
+        "LiquidityPoolEntry",
+        "Asset",
+        "MuxedAccount",
+        "SignerKey",
     ] {
         assert!(err.contains(supported), "{err} should list {supported}");
     }
@@ -468,8 +494,20 @@ fn encoding_every_decoded_variant_is_total() {
         DecodedValue::ScVal(ScVal::Bool(true)),
         DecodedValue::TransactionEnvelope(Box::default()),
         DecodedValue::LedgerEntry(Box::default()),
+        DecodedValue::LedgerKey(Box::default()),
         DecodedValue::LedgerHeader(Box::default()),
         DecodedValue::LedgerCloseMeta(Box::default()),
+        DecodedValue::ConfigSettingEntry(ConfigSettingEntry::default()),
+        DecodedValue::TtlEntry(TtlEntry::default()),
+        DecodedValue::AccountEntry(AccountEntry::default()),
+        DecodedValue::TrustLineEntry(TrustLineEntry::default()),
+        DecodedValue::OfferEntry(OfferEntry::default()),
+        DecodedValue::DataEntry(DataEntry::default()),
+        DecodedValue::ClaimableBalanceEntry(ClaimableBalanceEntry::default()),
+        DecodedValue::LiquidityPoolEntry(LiquidityPoolEntry::default()),
+        DecodedValue::Asset(Asset::default()),
+        DecodedValue::MuxedAccount(MuxedAccount::default()),
+        DecodedValue::SignerKey(SignerKey::default()),
     ];
 
     for value in &variants {
@@ -479,8 +517,20 @@ fn encoding_every_decoded_variant_is_total() {
             DecodedValue::ScVal(_) => XdrTypeName::ScVal,
             DecodedValue::TransactionEnvelope(_) => XdrTypeName::TransactionEnvelope,
             DecodedValue::LedgerEntry(_) => XdrTypeName::LedgerEntry,
+            DecodedValue::LedgerKey(_) => XdrTypeName::LedgerKey,
             DecodedValue::LedgerHeader(_) => XdrTypeName::LedgerHeader,
             DecodedValue::LedgerCloseMeta(_) => XdrTypeName::LedgerCloseMeta,
+            DecodedValue::ConfigSettingEntry(_) => XdrTypeName::ConfigSettingEntry,
+            DecodedValue::TtlEntry(_) => XdrTypeName::TtlEntry,
+            DecodedValue::AccountEntry(_) => XdrTypeName::AccountEntry,
+            DecodedValue::TrustLineEntry(_) => XdrTypeName::TrustLineEntry,
+            DecodedValue::OfferEntry(_) => XdrTypeName::OfferEntry,
+            DecodedValue::DataEntry(_) => XdrTypeName::DataEntry,
+            DecodedValue::ClaimableBalanceEntry(_) => XdrTypeName::ClaimableBalanceEntry,
+            DecodedValue::LiquidityPoolEntry(_) => XdrTypeName::LiquidityPoolEntry,
+            DecodedValue::Asset(_) => XdrTypeName::Asset,
+            DecodedValue::MuxedAccount(_) => XdrTypeName::MuxedAccount,
+            DecodedValue::SignerKey(_) => XdrTypeName::SignerKey,
         };
 
         let encoded = encode(value).expect("encoding a decoded value cannot fail");
@@ -505,6 +555,11 @@ fn the_typed_encoders_are_total_and_deterministic() {
     let entry = LedgerEntry::default();
     let first = encode_ledger_entry(&entry).expect("ledger entries always encode");
     let second = encode_ledger_entry(&entry).expect("ledger entries always encode");
+    assert_eq!(first, second);
+
+    let key = LedgerKey::default();
+    let first = canary_xdr::encode_ledger_key(&key).expect("ledger keys always encode");
+    let second = canary_xdr::encode_ledger_key(&key).expect("ledger keys always encode");
     assert_eq!(first, second);
 
     let header = LedgerHeader::default();

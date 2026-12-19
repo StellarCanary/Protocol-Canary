@@ -252,6 +252,49 @@ async fn maps_http_429_to_rate_limited_preserving_the_method_and_attempt_count()
     assert_eq!(requests.len(), 1);
 }
 
+/// Non-429 4xx and 3xx responses are deterministic protocol rejections: the
+/// error must name the HTTP status code, must not be misreported as invalid
+/// JSON, and must not be retried like a transport or 429 failure.
+#[tokio::test]
+async fn maps_non_429_4xx_and_3xx_to_non_retryable_status_errors() {
+    for status in [301, 302, 401, 403, 404] {
+        let server = status_server(status, None).await;
+        let client = HttpRpcClient::new(server.uri()).with_retry_policy(single_attempt());
+
+        let err = client.get_latest_ledger().await.unwrap_err();
+        assert!(
+            matches!(err, RpcError::InvalidResponse { .. }),
+            "HTTP {status} must be an InvalidResponse, got {err:?}"
+        );
+        assert!(
+            !matches!(err, RpcError::InvalidJson { .. }),
+            "HTTP {status} must not be reported as InvalidJson"
+        );
+        assert!(
+            !matches!(
+                err,
+                RpcError::Transport { .. }
+                    | RpcError::Timeout { .. }
+                    | RpcError::RateLimited { .. }
+            ),
+            "HTTP {status} must not be classified as a retryable error"
+        );
+
+        let diagnostic = err.to_string();
+        assert!(diagnostic.contains("getLatestLedger"), "{diagnostic}");
+        assert!(
+            diagnostic.contains(&status.to_string()),
+            "HTTP {status} must be named in the diagnostic: {diagnostic}"
+        );
+
+        let requests = server
+            .received_requests()
+            .await
+            .expect("request recording enabled");
+        assert_eq!(requests.len(), 1, "HTTP {status} must not be retried");
+    }
+}
+
 /// A permanent 429 exhausts the configured attempt budget and reports every
 /// attempt it made, so an operator can tell "the endpoint is busy" apart
 /// from "we gave up after one try".

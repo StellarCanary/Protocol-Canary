@@ -1,7 +1,9 @@
 //! Re-encoding a previously decoded XDR value.
 
 use stellar_xdr::{
-    LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, TransactionEnvelope, WriteXdr,
+    AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, DataEntry, LedgerCloseMeta,
+    LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry, MuxedAccount, OfferEntry,
+    SignerKey, TransactionEnvelope, TrustLineEntry, TtlEntry, WriteXdr,
 };
 
 use crate::decoder::DecodedValue;
@@ -14,8 +16,20 @@ pub fn encode(value: &DecodedValue) -> Result<String, stellar_xdr::Error> {
         DecodedValue::ScVal(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::TransactionEnvelope(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::LedgerKey(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerHeader(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::LedgerCloseMeta(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::ConfigSettingEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::TtlEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::AccountEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::TrustLineEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::OfferEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::DataEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::ClaimableBalanceEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::LiquidityPoolEntry(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::Asset(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::MuxedAccount(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::SignerKey(v) => v.to_xdr_base64(Limits::none()),
     }
 }
 
@@ -43,6 +57,15 @@ pub fn encode_ledger_entry(entry: &LedgerEntry) -> Result<String, stellar_xdr::E
     entry.to_xdr_base64(Limits::none())
 }
 
+/// Encodes `key` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any key produced by
+/// [`crate::decode_ledger_key`], `encode_ledger_key(decode_ledger_key(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_ledger_key(key: &LedgerKey) -> Result<String, stellar_xdr::Error> {
+    key.to_xdr_base64(Limits::none())
+}
+
 /// Encodes `header` as canonical base64 XDR.
 ///
 /// `stellar-xdr`'s XDR writer is deterministic, so for any header produced
@@ -61,6 +84,118 @@ pub fn encode_ledger_header(header: &LedgerHeader) -> Result<String, stellar_xdr
 /// exactly.
 pub fn encode_ledger_close_meta(meta: &LedgerCloseMeta) -> Result<String, stellar_xdr::Error> {
     meta.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_config_setting_entry`],
+/// `encode_config_setting_entry(decode_config_setting_entry(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_config_setting_entry(
+    entry: &ConfigSettingEntry,
+) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_ttl_entry`], `encode_ttl_entry(decode_ttl_entry(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_ttl_entry(entry: &TtlEntry) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_account_entry`],
+/// `encode_account_entry(decode_account_entry(bytes))` reproduces `bytes`
+/// exactly.
+pub fn encode_account_entry(entry: &AccountEntry) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_trust_line_entry`],
+/// `encode_trust_line_entry(decode_trust_line_entry(bytes))` reproduces
+/// `bytes` exactly.
+pub fn encode_trust_line_entry(entry: &TrustLineEntry) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_offer_entry`],
+/// `encode_offer_entry(decode_offer_entry(bytes))` reproduces `bytes`
+/// exactly.
+pub fn encode_offer_entry(entry: &OfferEntry) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_data_entry`],
+/// `encode_data_entry(decode_data_entry(bytes))` reproduces `bytes` exactly.
+pub fn encode_data_entry(entry: &DataEntry) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_claimable_balance_entry`],
+/// `encode_claimable_balance_entry(decode_claimable_balance_entry(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_claimable_balance_entry(
+    entry: &ClaimableBalanceEntry,
+) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `entry` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any entry produced
+/// by [`crate::decode_liquidity_pool_entry`],
+/// `encode_liquidity_pool_entry(decode_liquidity_pool_entry(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_liquidity_pool_entry(
+    entry: &LiquidityPoolEntry,
+) -> Result<String, stellar_xdr::Error> {
+    entry.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `asset` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any asset produced
+/// by [`crate::decode_asset`], `encode_asset(decode_asset(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_asset(asset: &Asset) -> Result<String, stellar_xdr::Error> {
+    asset.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `account` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any account produced
+/// by [`crate::decode_muxed_account`],
+/// `encode_muxed_account(decode_muxed_account(bytes))` reproduces `bytes`
+/// exactly.
+pub fn encode_muxed_account(account: &MuxedAccount) -> Result<String, stellar_xdr::Error> {
+    account.to_xdr_base64(Limits::none())
+}
+
+/// Encodes `key` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any key produced by
+/// [`crate::decode_signer_key`], `encode_signer_key(decode_signer_key(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_signer_key(key: &SignerKey) -> Result<String, stellar_xdr::Error> {
+    key.to_xdr_base64(Limits::none())
 }
 
 #[cfg(test)]
@@ -86,12 +221,7 @@ mod tests {
         assert_eq!(base64, re_encoded);
         match decoded {
             DecodedValue::StellarValue(v) => assert_eq!(v, value),
-            DecodedValue::ContractExecutable(_) => panic!("expected StellarValue"),
-            DecodedValue::ScVal(_) => panic!("expected StellarValue"),
-            DecodedValue::TransactionEnvelope(_) => panic!("expected StellarValue"),
-            DecodedValue::LedgerEntry(_) => panic!("expected StellarValue"),
-            DecodedValue::LedgerHeader(_) => panic!("expected StellarValue"),
-            DecodedValue::LedgerCloseMeta(_) => panic!("expected StellarValue"),
+            other => panic!("expected StellarValue, got {other:?}"),
         }
     }
 
@@ -270,12 +400,7 @@ mod tests {
         assert_eq!(base64, re_encoded);
         match decoded {
             DecodedValue::ContractExecutable(v) => assert_eq!(v, value),
-            DecodedValue::StellarValue(_) => panic!("expected ContractExecutable"),
-            DecodedValue::ScVal(_) => panic!("expected ContractExecutable"),
-            DecodedValue::TransactionEnvelope(_) => panic!("expected ContractExecutable"),
-            DecodedValue::LedgerEntry(_) => panic!("expected ContractExecutable"),
-            DecodedValue::LedgerHeader(_) => panic!("expected ContractExecutable"),
-            DecodedValue::LedgerCloseMeta(_) => panic!("expected ContractExecutable"),
+            other => panic!("expected ContractExecutable, got {other:?}"),
         }
     }
 }

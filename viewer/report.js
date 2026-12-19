@@ -716,6 +716,137 @@
     };
   }
 
+  /* --- client-side exports (issue #952) --- */
+
+  var STATUS_FILTERS = ["all", "pass", "warning", "fail", "error"];
+  var FINDINGS_COLUMNS = ["surface", "id", "testId", "status", "summary", "durationMs", "details"];
+  var DIFF_COLUMNS = [
+    "surface",
+    "id",
+    "baseline",
+    "current",
+    "classification",
+    "regression",
+    "sourceChanged",
+  ];
+
+  /* One CSV cell: neutralize a leading formula trigger (`=`, `+`, `-`, `@`)
+   * with a single quote, then apply RFC 4180 quoting for commas, quotes and
+   * line breaks. Spreadsheet programs treat the first character as a
+   * formula, so the prefix is added before quoting. */
+  function csvCell(value) {
+    var text = value === null || value === undefined ? "" : String(value);
+    if (/^[=+\-@]/.test(text)) text = "'" + text;
+    if (/[",\r\n]/.test(text)) text = '"' + text.replace(/"/g, '""') + '"';
+    return text;
+  }
+
+  function csvRow(values) {
+    var cells = [];
+    for (var i = 0; i < values.length; i++) cells.push(csvCell(values[i]));
+    return cells.join(",");
+  }
+
+  function exportId(result) {
+    return result.fixtureId !== undefined && result.fixtureId !== null
+      ? result.fixtureId
+      : result.testId;
+  }
+
+  function findingExportRows(results) {
+    var rows = [];
+    for (var i = 0; i < results.length; i++) {
+      var result = results[i];
+      rows.push({
+        surface: result.surface,
+        id: exportId(result),
+        testId: result.testId,
+        status: result.status,
+        summary: result.summary,
+        durationMs: result.durationMs,
+        details: typeof result.details === "string" ? result.details : null,
+      });
+    }
+    return rows;
+  }
+
+  function exportFindingsJson(report, filters, results) {
+    return JSON.stringify({
+      exportVersion: 1,
+      kind: "findings",
+      report: {
+        toolVersion: report.toolVersion,
+        targetProtocol: report.targetProtocol,
+        status: report.status,
+      },
+      filters: {
+        surface: filters.surface,
+        status: filters.status,
+        query: filters.query,
+      },
+      results: findingExportRows(results),
+    }, null, 2) + "\n";
+  }
+
+  function exportFindingsCsv(results) {
+    var rows = findingExportRows(results);
+    var lines = [csvRow(FINDINGS_COLUMNS)];
+    for (var i = 0; i < rows.length; i++) {
+      var cells = [];
+      for (var j = 0; j < FINDINGS_COLUMNS.length; j++) {
+        cells.push(rows[i][FINDINGS_COLUMNS[j]]);
+      }
+      lines.push(csvRow(cells));
+    }
+    return lines.join("\r\n") + "\r\n";
+  }
+
+  function diffExportRows(comparison) {
+    var rows = [];
+    for (var i = 0; i < comparison.entries.length; i++) {
+      var entry = comparison.entries[i];
+      rows.push({
+        surface: entry.surface,
+        id: entry.id,
+        baseline: entry.from,
+        current: entry.to,
+        classification: entry.classification,
+        regression: entry.regression,
+        sourceChanged: entry.sourceChanged,
+      });
+    }
+    return rows;
+  }
+
+  function exportDiffJson(comparison) {
+    return JSON.stringify({
+      exportVersion: 1,
+      kind: "comparison-diff",
+      diffVersion: comparison.diffVersion,
+      verdict: comparison.verdict,
+      summary: comparison.summary,
+      missing: comparison.missing,
+      observedProtocolChanged: comparison.observedProtocolChanged,
+      fixturePackChanged: comparison.fixturePackChanged,
+      emptyBaseline: comparison.emptyBaseline,
+      emptyCurrent: comparison.emptyCurrent,
+      entries: diffExportRows(comparison),
+    }, null, 2) + "\n";
+  }
+
+  function exportDiffCsv(comparison) {
+    var rows = diffExportRows(comparison);
+    var lines = [csvRow(DIFF_COLUMNS)];
+    for (var i = 0; i < rows.length; i++) {
+      var cells = [];
+      for (var j = 0; j < DIFF_COLUMNS.length; j++) {
+        cells.push(rows[i][DIFF_COLUMNS[j]]);
+      }
+      lines.push(csvRow(cells));
+    }
+    return lines.join("\r\n") + "\r\n";
+  }
+
   var api = {
     MAX_BYTES: MAX_BYTES,
     STORAGE_PREFIX: STORAGE_PREFIX,
@@ -738,6 +869,12 @@
     parseInventory: parseInventory,
     inventoryFixture: inventoryFixture,
     fixtureDetail: fixtureDetail,
+    STATUS_FILTERS: STATUS_FILTERS,
+    csvCell: csvCell,
+    exportFindingsJson: exportFindingsJson,
+    exportFindingsCsv: exportFindingsCsv,
+    exportDiffJson: exportDiffJson,
+    exportDiffCsv: exportDiffCsv,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

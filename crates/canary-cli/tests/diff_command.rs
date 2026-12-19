@@ -143,6 +143,55 @@ fn argument_order_is_current_then_baseline() {
 }
 
 #[test]
+fn diff_output_writes_the_same_json_atomically() {
+    let project = DiffProject::new("diff-output");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "fail")]);
+
+    let output = run_in(
+        &project.dir.path,
+        &[
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "diff.json",
+        ],
+    );
+    assert_eq!(exit_code(&output), 1, "stderr: {}", stderr(&output));
+
+    let written = std::fs::read_to_string(project.dir.path.join("diff.json"))
+        .expect("--output must create the diff file");
+    assert_eq!(written, stdout(&output));
+    assert!(!project.dir.path.join("diff.json.tmp").exists());
+}
+
+#[test]
+fn diff_output_to_an_unusable_path_exits_two() {
+    let project = DiffProject::new("diff-output-bad");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.dir.write("not-a-dir", "file");
+
+    let output = run_in(
+        &project.dir.path,
+        &[
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "not-a-dir/diff.json",
+        ],
+    );
+    assert_eq!(exit_code(&output), 2);
+    assert!(
+        stderr(&output).contains("error: "),
+        "got: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn a_missing_report_file_exits_two_and_names_the_file() {
     let project = DiffProject::new("diff-missing-file");
     project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
@@ -245,4 +294,173 @@ fn a_diff_of_the_same_reports_is_repeatable() {
     let first = project.diff("current.json", "baseline.json");
     let second = project.diff("current.json", "baseline.json");
     assert_eq!(stdout(&first), stdout(&second));
+}
+
+/// Writes a file of `len` ASCII spaces: whitespace is valid UTF-8, so only
+/// the size check can refuse it before JSON parsing is attempted.
+fn write_blank_file(project: &DiffProject, name: &str, len: usize) {
+    project.dir.write(name, &" ".repeat(len));
+}
+
+const MAX_REPORT_BYTES: usize = 10 * 1024 * 1024;
+
+#[test]
+fn an_oversized_current_report_exits_two_with_a_too_large_diagnostic() {
+    let project = DiffProject::new("diff-too-large-current");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    write_blank_file(&project, "current.json", MAX_REPORT_BYTES + 1);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("the current report is")
+            && message.contains(&format!("over the {MAX_REPORT_BYTES}-byte limit")),
+        "error must be the TooLarge diagnostic for the current report, got: {message}"
+    );
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn an_oversized_baseline_report_exits_two_with_a_too_large_diagnostic() {
+    let project = DiffProject::new("diff-too-large-baseline");
+    write_blank_file(&project, "baseline.json", MAX_REPORT_BYTES + 1);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("the baseline report is")
+            && message.contains(&format!("over the {MAX_REPORT_BYTES}-byte limit")),
+        "error must be the TooLarge diagnostic for the baseline report, got: {message}"
+    );
+    assert!(stdout(&output).trim().is_empty());
+}
+
+#[test]
+fn a_report_of_exactly_the_size_limit_is_read_and_judged_on_its_content() {
+    // At the limit the file is still read; it is then refused for what it
+    // contains (blank text is not a report), not for its size.
+    let project = DiffProject::new("diff-at-limit");
+    write_blank_file(&project, "current.json", MAX_REPORT_BYTES);
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2);
+    let message = stderr(&output);
+    assert!(
+        message.contains("not a valid report") && !message.contains("byte limit"),
+        "a report at the limit must not be reported as too large, got: {message}"
+    );
+}
+
+#[test]
+fn a_duplicate_fixture_id_in_the_current_report_exits_two_with_empty_stdout() {
+    let project = DiffProject::new("diff-duplicate-current");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report(
+        "current.json",
+        28,
+        &[("p28-xdr-1", "xdr", "pass"), ("p28-xdr-1", "xdr", "pass")],
+    );
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    assert!(
+        message.contains("p28-xdr-1") && message.to_lowercase().contains("duplicate"),
+        "error must name the duplicated identity, got: {message}"
+    );
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_duplicate_fixture_id_in_the_baseline_report_exits_two_with_empty_stdout() {
+    let project = DiffProject::new("diff-duplicate-baseline");
+    project.write_report(
+        "baseline.json",
+        28,
+        &[("p28-xdr-1", "xdr", "pass"), ("p28-xdr-1", "xdr", "fail")],
+    );
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 2, "stderr: {}", stderr(&output));
+    assert!(stderr(&output).contains("p28-xdr-1"), "{}", stderr(&output));
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "stdout must stay empty on refusal, got: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn the_same_id_on_different_surfaces_is_not_a_duplicate() {
+    let project = DiffProject::new("diff-same-id-two-surfaces");
+    let results = [("shared-id", "xdr", "pass"), ("shared-id", "rpc", "pass")];
+    project.write_report("baseline.json", 28, &results);
+    project.write_report("current.json", 28, &results);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(value["verdict"], "no-change");
+}
+
+#[test]
+fn two_empty_reports_exit_zero_with_both_empty_flags_set() {
+    let project = DiffProject::new("diff-both-empty");
+    project.write_report("baseline.json", 28, &[]);
+    project.write_report("current.json", 28, &[]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(value["verdict"], "no-change");
+    assert_eq!(value["emptyBaseline"], true);
+    assert_eq!(value["emptyCurrent"], true);
+    assert_eq!(value["entries"].as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn an_empty_baseline_exits_zero_and_cannot_establish_a_regression() {
+    let project = DiffProject::new("diff-empty-baseline");
+    project.write_report("baseline.json", 28, &[]);
+    project.write_report("current.json", 28, &[("p28-xdr-1", "xdr", "fail")]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 0, "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(value["verdict"], "no-change");
+    assert_eq!(value["emptyBaseline"], true);
+    assert_eq!(value["emptyCurrent"], false);
+    assert_eq!(value["entries"][0]["regression"], false);
+}
+
+#[test]
+fn an_empty_current_report_is_lost_coverage_but_never_a_regression() {
+    // Unlike an empty baseline, an empty current report still loses the
+    // baseline's passing checks, so the verdict is `coverage-lost` (exit 1);
+    // the empty side only stops any entry from counting as a regression.
+    let project = DiffProject::new("diff-empty-current");
+    project.write_report("baseline.json", 28, &[("p28-xdr-1", "xdr", "pass")]);
+    project.write_report("current.json", 28, &[]);
+
+    let output = project.diff("current.json", "baseline.json");
+    assert_eq!(exit_code(&output), 1, "stderr: {}", stderr(&output));
+    let value: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("json");
+    assert_eq!(value["verdict"], "coverage-lost");
+    assert_eq!(value["emptyBaseline"], false);
+    assert_eq!(value["emptyCurrent"], true);
+    assert_eq!(value["missing"][0]["id"], "p28-xdr-1");
+    assert_eq!(value["entries"][0]["regression"], false);
 }

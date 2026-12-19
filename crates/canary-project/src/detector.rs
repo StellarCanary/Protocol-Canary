@@ -9,13 +9,13 @@ use crate::capabilities::{
     STELLAR_SDK_DEPENDENCIES,
 };
 use crate::manifest::{
-    parse_cargo_dependencies, parse_cargo_manifest, parse_go_mod_dependencies,
-    parse_package_json_dependencies, parse_pyproject_dependencies, parse_requirements_dependencies,
-    parse_workspace_package_json_dependencies, read_package_json, ProjectManifest,
+    parse_cargo_dependencies_from_value, parse_go_mod_dependencies,
+    parse_package_json_dependencies_from_value, parse_pyproject_dependencies,
+    parse_requirements_dependencies, project_manifest_from_deps, ProjectManifest,
 };
 use crate::workspace::{
-    scan_cargo_workspace, scan_npm_workspace_with_limit, scan_pnpm_workspace_with_limit,
-    MAX_WORKSPACE_MEMBERS,
+    scan_cargo_workspace_detailed_from_value, scan_npm_workspace_detailed_from_value,
+    scan_pnpm_workspace_detailed_with_limit, MAX_WORKSPACE_MEMBERS,
 };
 
 pub use crate::capabilities::GO_STELLAR_SDK_DEPENDENCY;
@@ -155,14 +155,19 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
     let mut inspected = Vec::new();
     let mut all_evidence = Vec::new();
 
-    // 1. Root Cargo.toml
+    // 1. Root Cargo.toml (read and parsed once; reused for Cargo workspace scan)
     let root_cargo = root.join("Cargo.toml");
-    if let Ok(raw) = std::fs::read_to_string(&root_cargo) {
+    let root_cargo_eligible_for_workspace =
+        std::fs::symlink_metadata(&root_cargo).is_ok_and(|meta| {
+            !meta.file_type().is_symlink()
+                && meta.is_file()
+                && meta.len() <= crate::workspace::MAX_MANIFEST_BYTES
+        });
+    let root_cargo_value = if let Ok(raw) = std::fs::read_to_string(&root_cargo) {
         inspected.push("Cargo.toml".to_string());
-        if let Some(m) = parse_cargo_manifest(&raw) {
-            manifests.push(m);
-        }
-        if let Some(deps) = parse_cargo_dependencies(&raw) {
+        if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
+            let deps = parse_cargo_dependencies_from_value(&value);
+            manifests.push(project_manifest_from_deps(&deps, "Cargo.toml"));
             for dep in deps {
                 record_dep_evidence(
                     &dep.name,
@@ -172,114 +177,161 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                     &mut all_evidence,
                 );
             }
+            Some(value)
+        } else {
+            None
         }
-    }
+    } else {
+        None
+    };
 
-    // 2. Cargo workspace members
-    let workspace_scan = scan_cargo_workspace(root);
+    // 2. Cargo workspace members (reuses parsed member manifests and dependencies)
+    let workspace_scan = scan_cargo_workspace_detailed_from_value(
+        root,
+        root_cargo_eligible_for_workspace
+            .then_some(root_cargo_value.as_ref())
+            .flatten(),
+    );
+    let cargo_member_count = workspace_scan.members.len();
     let mut diagnostics = workspace_scan.diagnostics;
     let mut workspace_members = Vec::new();
-    for member in &workspace_scan.members {
-        workspace_members.push(member.path.clone());
-        let member_rel = format!("{}/Cargo.toml", member.path);
-        let member_path = root.join(&member_rel);
-        if let Ok(raw) = std::fs::read_to_string(&member_path) {
-            inspected.push(member_rel.clone());
-            if let Some(deps) = parse_cargo_dependencies(&raw) {
-                for dep in deps {
-                    record_dep_evidence(
-                        &dep.name,
-                        &dep.section,
-                        &member_rel,
-                        "cargo",
-                        &mut all_evidence,
-                    );
-                }
-            }
+    for member in workspace_scan.members {
+        workspace_members.push(member.path);
+        let member_rel = member.manifest.source_file.clone();
+        inspected.push(member_rel.clone());
+        for dep in member.dependencies {
+            record_dep_evidence(
+                &dep.name,
+                &dep.section,
+                &member_rel,
+                "cargo",
+                &mut all_evidence,
+            );
         }
-        manifests.push(member.manifest.clone());
+        manifests.push(member.manifest);
     }
 
-    // 2b. pnpm workspace members
-    let pnpm_workspace_scan = scan_pnpm_workspace_with_limit(
+    // 2b. pnpm workspace members (reuses parsed member manifests and dependencies)
+    let mut discovered_js_members = std::collections::BTreeSet::new();
+    let pnpm_workspace_scan = scan_pnpm_workspace_detailed_with_limit(
         root,
-        MAX_WORKSPACE_MEMBERS.saturating_sub(workspace_scan.members.len()),
+        MAX_WORKSPACE_MEMBERS.saturating_sub(cargo_member_count),
+        &mut discovered_js_members,
     );
+    let pnpm_member_count = pnpm_workspace_scan.members.len();
     diagnostics.extend(pnpm_workspace_scan.diagnostics);
     if std::fs::symlink_metadata(root.join("pnpm-workspace.yaml"))
         .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
     {
         inspected.push("pnpm-workspace.yaml".to_string());
     }
-    for member in &pnpm_workspace_scan.members {
-        workspace_members.push(member.path.clone());
-        let member_rel = format!("{}/package.json", member.path);
-        let member_path = root.join(&member_rel);
-        if let Ok(raw) = std::fs::read_to_string(&member_path) {
-            inspected.push(member_rel.clone());
-            if let Some(deps) = parse_workspace_package_json_dependencies(&raw) {
-                for dep in deps {
-                    record_dep_evidence(
-                        &dep.name,
-                        &dep.section,
-                        &member_rel,
-                        "npm",
-                        &mut all_evidence,
-                    );
-                }
-            }
+    for member in pnpm_workspace_scan.members {
+        workspace_members.push(member.path);
+        let member_rel = member.manifest.source_file.clone();
+        inspected.push(member_rel.clone());
+        for dep in member.dependencies {
+            record_dep_evidence(
+                &dep.name,
+                &dep.section,
+                &member_rel,
+                "npm",
+                &mut all_evidence,
+            );
         }
-        manifests.push(member.manifest.clone());
+        manifests.push(member.manifest);
     }
-    // 2c. npm workspace members (root package.json `workspaces`)
-    let npm_workspace_scan = scan_npm_workspace_with_limit(
-        root,
-        MAX_WORKSPACE_MEMBERS
-            .saturating_sub(workspace_scan.members.len() + pnpm_workspace_scan.members.len()),
-    );
-    diagnostics.extend(npm_workspace_scan.diagnostics);
-    for member in &npm_workspace_scan.members {
-        workspace_members.push(member.path.clone());
-        let member_rel = format!("{}/package.json", member.path);
-        let member_path = root.join(&member_rel);
-        if let Ok(raw) = std::fs::read_to_string(&member_path) {
-            inspected.push(member_rel.clone());
-            if let Some(deps) = parse_workspace_package_json_dependencies(&raw) {
-                for dep in deps {
-                    record_dep_evidence(
-                        &dep.name,
-                        &dep.section,
-                        &member_rel,
-                        "npm",
-                        &mut all_evidence,
-                    );
+
+    // 2c & 3. Root package.json and npm workspace members (read and parsed once)
+    let root_pkg = root.join("package.json");
+    let npm_member_limit =
+        MAX_WORKSPACE_MEMBERS.saturating_sub(cargo_member_count + pnpm_member_count);
+    let mut root_pkg_value: Option<serde_json::Value> = None;
+    if let Ok(meta) = std::fs::symlink_metadata(&root_pkg) {
+        if meta.file_type().is_symlink() {
+            diagnostics.push(crate::workspace::Diagnostic {
+                code: crate::workspace::DiagnosticCode::SymlinkSkipped,
+                detail: "package.json is a symbolic link and was not followed".to_string(),
+            });
+            if let Ok(raw) = std::fs::read_to_string(&root_pkg) {
+                inspected.push("package.json".to_string());
+                root_pkg_value = serde_json::from_str::<serde_json::Value>(&raw).ok();
+            }
+        } else if meta.is_file() {
+            if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                diagnostics.push(crate::workspace::Diagnostic {
+                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                    detail: format!(
+                        "package.json is larger than {} bytes",
+                        crate::workspace::MAX_MANIFEST_BYTES
+                    ),
+                });
+                if let Ok(raw) = std::fs::read_to_string(&root_pkg) {
+                    inspected.push("package.json".to_string());
+                    root_pkg_value = serde_json::from_str::<serde_json::Value>(&raw).ok();
+                }
+            } else {
+                match std::fs::read_to_string(&root_pkg) {
+                    Ok(raw) => {
+                        inspected.push("package.json".to_string());
+                        match serde_json::from_str::<serde_json::Value>(&raw) {
+                            Ok(value) => {
+                                let npm_workspace_scan = scan_npm_workspace_detailed_from_value(
+                                    root,
+                                    npm_member_limit,
+                                    &value,
+                                    &discovered_js_members,
+                                );
+                                diagnostics.extend(npm_workspace_scan.diagnostics);
+                                for member in npm_workspace_scan.members {
+                                    workspace_members.push(member.path);
+                                    let member_rel = member.manifest.source_file.clone();
+                                    inspected.push(member_rel.clone());
+                                    for dep in member.dependencies {
+                                        record_dep_evidence(
+                                            &dep.name,
+                                            &dep.section,
+                                            &member_rel,
+                                            "npm",
+                                            &mut all_evidence,
+                                        );
+                                    }
+                                    manifests.push(member.manifest);
+                                }
+                                root_pkg_value = Some(value);
+                            }
+                            Err(_) => {
+                                diagnostics.push(crate::workspace::Diagnostic {
+                                    code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                                    detail: "package.json is not valid JSON".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        diagnostics.push(crate::workspace::Diagnostic {
+                            code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                            detail: format!("package.json could not be read: {error}"),
+                        });
+                    }
                 }
             }
         }
-        manifests.push(member.manifest.clone());
+    }
+    if let Some(value) = root_pkg_value {
+        let deps = parse_package_json_dependencies_from_value(&value);
+        manifests.push(project_manifest_from_deps(&deps, "package.json"));
+        for dep in deps {
+            record_dep_evidence(
+                &dep.name,
+                &dep.section,
+                "package.json",
+                "npm",
+                &mut all_evidence,
+            );
+        }
     }
     workspace_members.sort();
     workspace_members.dedup();
-
-    // 3. package.json
-    let root_pkg = root.join("package.json");
-    if let Ok(raw) = std::fs::read_to_string(&root_pkg) {
-        inspected.push("package.json".to_string());
-        if let Some(m) = read_package_json(root) {
-            manifests.push(m);
-        }
-        if let Some(deps) = parse_package_json_dependencies(&raw) {
-            for dep in deps {
-                record_dep_evidence(
-                    &dep.name,
-                    &dep.section,
-                    "package.json",
-                    "npm",
-                    &mut all_evidence,
-                );
-            }
-        }
-    }
 
     // 4. go.mod
     let root_go = root.join("go.mod");
@@ -318,6 +370,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                             dep_names.dedup();
                             manifests.push(ProjectManifest {
                                 dependency_names: dep_names,
+                                source_file: "go.mod".to_string(),
                             });
                         }
                         Err(err) => {
@@ -346,50 +399,53 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                 code: crate::workspace::DiagnosticCode::SymlinkSkipped,
                 detail: "pyproject.toml is a symbolic link and was not followed".to_string(),
             });
-        } else if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
-            diagnostics.push(crate::workspace::Diagnostic {
-                code: crate::workspace::DiagnosticCode::ManifestTooLarge,
-                detail: format!(
-                    "pyproject.toml is larger than {} bytes",
-                    crate::workspace::MAX_MANIFEST_BYTES
-                ),
-            });
-        } else {
-            match std::fs::read_to_string(&root_pyproject) {
-                Ok(raw) => {
-                    inspected.push("pyproject.toml".to_string());
-                    match parse_pyproject_dependencies(&raw) {
-                        Ok(deps) => {
-                            let mut dep_names = Vec::new();
-                            for dep in deps {
-                                record_dep_evidence(
-                                    &dep.name,
-                                    &dep.section,
-                                    "pyproject.toml",
-                                    "python",
-                                    &mut all_evidence,
-                                );
-                                dep_names.push(dep.name);
+        } else if meta.is_file() {
+            if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                diagnostics.push(crate::workspace::Diagnostic {
+                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                    detail: format!(
+                        "pyproject.toml is larger than {} bytes",
+                        crate::workspace::MAX_MANIFEST_BYTES
+                    ),
+                });
+            } else {
+                match std::fs::read_to_string(&root_pyproject) {
+                    Ok(raw) => {
+                        inspected.push("pyproject.toml".to_string());
+                        match parse_pyproject_dependencies(&raw) {
+                            Ok(deps) => {
+                                let mut dep_names = Vec::new();
+                                for dep in deps {
+                                    record_dep_evidence(
+                                        &dep.name,
+                                        &dep.section,
+                                        "pyproject.toml",
+                                        "python",
+                                        &mut all_evidence,
+                                    );
+                                    dep_names.push(dep.name);
+                                }
+                                dep_names.sort();
+                                dep_names.dedup();
+                                manifests.push(ProjectManifest {
+                                    dependency_names: dep_names,
+                                    source_file: "pyproject.toml".to_string(),
+                                });
                             }
-                            dep_names.sort();
-                            dep_names.dedup();
-                            manifests.push(ProjectManifest {
-                                dependency_names: dep_names,
-                            });
-                        }
-                        Err(err) => {
-                            diagnostics.push(crate::workspace::Diagnostic {
-                                code: crate::workspace::DiagnosticCode::ManifestUnparseable,
-                                detail: format!("pyproject.toml is not valid TOML: {err}"),
-                            });
+                            Err(err) => {
+                                diagnostics.push(crate::workspace::Diagnostic {
+                                    code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                                    detail: format!("pyproject.toml is not valid TOML: {err}"),
+                                });
+                            }
                         }
                     }
-                }
-                Err(err) => {
-                    diagnostics.push(crate::workspace::Diagnostic {
-                        code: crate::workspace::DiagnosticCode::ManifestUnparseable,
-                        detail: format!("pyproject.toml could not be read: {err}"),
-                    });
+                    Err(err) => {
+                        diagnostics.push(crate::workspace::Diagnostic {
+                            code: crate::workspace::DiagnosticCode::ManifestUnparseable,
+                            detail: format!("pyproject.toml could not be read: {err}"),
+                        });
+                    }
                 }
             }
         }
@@ -404,41 +460,58 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                     code: crate::workspace::DiagnosticCode::SymlinkSkipped,
                     detail: format!("{req_rel} is a symbolic link and was not followed"),
                 });
-            } else if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
-                diagnostics.push(crate::workspace::Diagnostic {
-                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
-                    detail: format!(
-                        "{req_rel} is larger than {} bytes",
-                        crate::workspace::MAX_MANIFEST_BYTES
-                    ),
-                });
-            } else if let Ok(raw) = std::fs::read_to_string(&req_path) {
-                inspected.push(req_rel.clone());
-                let deps = parse_requirements_dependencies(&raw);
-                let mut dep_names = Vec::new();
-                for dep in deps {
-                    record_dep_evidence(
-                        &dep.name,
-                        &dep.section,
-                        &req_rel,
-                        "python",
-                        &mut all_evidence,
-                    );
-                    dep_names.push(dep.name);
+            } else if meta.is_file() {
+                if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                    diagnostics.push(crate::workspace::Diagnostic {
+                        code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                        detail: format!(
+                            "{req_rel} is larger than {} bytes",
+                            crate::workspace::MAX_MANIFEST_BYTES
+                        ),
+                    });
+                } else if let Ok(raw) = std::fs::read_to_string(&req_path) {
+                    inspected.push(req_rel.clone());
+                    let deps = parse_requirements_dependencies(&raw);
+                    let mut dep_names = Vec::new();
+                    for dep in deps {
+                        record_dep_evidence(
+                            &dep.name,
+                            &dep.section,
+                            &req_rel,
+                            "python",
+                            &mut all_evidence,
+                        );
+                        dep_names.push(dep.name);
+                    }
+                    dep_names.sort();
+                    dep_names.dedup();
+                    manifests.push(ProjectManifest {
+                        dependency_names: dep_names,
+                        source_file: req_rel.clone(),
+                    });
                 }
-                dep_names.sort();
-                dep_names.dedup();
-                manifests.push(ProjectManifest {
-                    dependency_names: dep_names,
-                });
             }
+        }
+    }
+
+    // 6. stellar.toml
+    let root_stellar = root.join("stellar.toml");
+    let mut has_stellar_toml = false;
+    if let Ok(meta) = std::fs::symlink_metadata(&root_stellar) {
+        if meta.file_type().is_symlink() {
+            diagnostics.push(crate::workspace::Diagnostic {
+                code: crate::workspace::DiagnosticCode::SymlinkSkipped,
+                detail: "stellar.toml is a symbolic link and was not followed".to_string(),
+            });
+        } else if meta.is_file() {
+            has_stellar_toml = true;
+            inspected.push("stellar.toml".to_string());
         }
     }
 
     inspected.sort();
     inspected.dedup();
 
-    let has_stellar_toml = root.join("stellar.toml").is_file();
     let wasm_artifacts = find_wasm_artifacts(root);
     let has_wasm_artifact = !wasm_artifacts.is_empty();
 
@@ -513,7 +586,7 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
     }
 }
 
-fn find_requirements_manifest_paths(
+pub(crate) fn find_requirements_manifest_paths(
     root: &Path,
     diagnostics: &mut Vec<crate::workspace::Diagnostic>,
 ) -> Vec<String> {
@@ -525,7 +598,11 @@ fn find_requirements_manifest_paths(
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             if name.starts_with("requirements") && name.ends_with(".txt") {
-                files.push(name.into_owned());
+                if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                    if meta.file_type().is_symlink() || meta.is_file() {
+                        files.push(name.into_owned());
+                    }
+                }
             }
         }
     }
@@ -544,7 +621,11 @@ fn find_requirements_manifest_paths(
                     let file_name = entry.file_name();
                     let name = file_name.to_string_lossy();
                     if name.ends_with(".txt") {
-                        files.push(format!("requirements/{name}"));
+                        if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                            if meta.file_type().is_symlink() || meta.is_file() {
+                                files.push(format!("requirements/{name}"));
+                            }
+                        }
                     }
                 }
             }
@@ -721,6 +802,86 @@ mod tests {
 
         let ctx = detect(&dir.path);
         assert_eq!(ctx.project_type, ProjectType::GenericStellar);
+    }
+
+    #[test]
+    fn stellar_toml_is_recorded_in_inspected() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-inspected");
+        std::fs::write(dir.path.join("stellar.toml"), "").unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::GenericStellar);
+        assert_eq!(details.inspected, vec!["stellar.toml".to_string()]);
+        assert!(details.diagnostics.is_empty());
+
+        // Also remains sorted in `inspected` alongside other manifests.
+        std::fs::write(
+            dir.path.join("Cargo.toml"),
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies]\nsoroban-sdk = \"22\"\n",
+        )
+        .unwrap();
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Soroban);
+        assert_eq!(
+            details.inspected,
+            vec!["Cargo.toml".to_string(), "stellar.toml".to_string()]
+        );
+        assert!(details.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn directory_named_stellar_toml_is_ignored_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-dir");
+        std::fs::create_dir_all(dir.path.join("stellar.toml")).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"stellar.toml".to_string()));
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when stellar.toml is a directory, got: {:?}",
+            details.diagnostics
+        );
+    }
+
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
+    }
+
+    #[test]
+    fn symlinked_stellar_toml_is_skipped_with_diagnostic() {
+        let dir = crate::test_support::temp_dir("detect-stellar-toml-symlink");
+        let outside = crate::test_support::temp_dir("detect-stellar-toml-symlink-target");
+        let target = outside.path.join("stellar.toml");
+        std::fs::write(&target, "").unwrap();
+
+        let link = dir.path.join("stellar.toml");
+        if !try_symlink_file(&target, &link) {
+            eprintln!("skipping: this platform cannot create symbolic links");
+            return;
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"stellar.toml".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::SymlinkSkipped)
+            .expect("expected SymlinkSkipped diagnostic");
+        assert!(diag.detail.contains("stellar.toml"));
     }
 
     #[test]
@@ -1308,6 +1469,62 @@ mod tests {
     }
 
     #[test]
+    fn directory_named_pyproject_toml_is_skipped_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-pyproject-dir");
+        std::fs::create_dir_all(dir.path.join("pyproject.toml")).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(details.context.capabilities.is_empty());
+        assert!(!details.inspected.contains(&"pyproject.toml".to_string()));
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when pyproject.toml is a directory, got: {:?}",
+            details.diagnostics
+        );
+    }
+
+    #[test]
+    fn directories_named_requirements_manifests_are_skipped_without_diagnostics() {
+        let dir = crate::test_support::temp_dir("detect-requirements-non-file");
+        std::fs::create_dir_all(dir.path.join("requirements.txt")).unwrap();
+        std::fs::create_dir_all(dir.path.join("requirements-dev.txt")).unwrap();
+        std::fs::create_dir_all(dir.path.join("requirements/sub.txt")).unwrap();
+
+        let mut diags = Vec::new();
+        assert!(find_requirements_manifest_paths(&dir.path, &mut diags).is_empty());
+        assert!(diags.is_empty());
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(details.inspected.is_empty());
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics for requirement directories, got: {:?}",
+            details.diagnostics
+        );
+
+        // Real requirements files alongside directories are still detected cleanly.
+        std::fs::write(
+            dir.path.join("requirements/prod.txt"),
+            "stellar-sdk==9.0.0\n",
+        )
+        .unwrap();
+        let found = find_requirements_manifest_paths(&dir.path, &mut diags);
+        assert_eq!(found, vec!["requirements/prod.txt".to_string()]);
+        assert!(diags.is_empty());
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::StellarSdk);
+        assert!(details
+            .context
+            .capabilities
+            .contains(&Capability::PythonSdk));
+        assert_eq!(details.inspected, vec!["requirements/prod.txt".to_string()]);
+        assert!(details.diagnostics.is_empty());
+    }
+
+    #[test]
     fn detect_project_emits_override_notice_when_configured_differs_from_detected() {
         let dir = crate::test_support::temp_dir("detect-override-differs");
         std::fs::write(
@@ -1372,5 +1589,268 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| d.code == crate::workspace::DiagnosticCode::OverrideNotice));
+    }
+
+    #[test]
+    fn detect_details_reuses_parsed_root_and_workspace_manifests_with_full_evidence() {
+        let dir = crate::test_support::temp_dir("detect-details-single-pass-polyglot");
+        std::fs::write(
+            dir.path.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.dependencies]\nsoroban-sdk = \"22\"\n",
+        )
+        .unwrap();
+
+        let crate_dir = dir.path.join("crates/token");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        std::fs::write(
+            crate_dir.join("Cargo.toml"),
+            "[package]\nname = \"token\"\nversion = \"0.1.0\"\n\n[dependencies]\nsoroban-sdk = { workspace = true }\n\n[dev-dependencies]\nstellar-rpc-client = \"0.1\"\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.path.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*"],"peerDependencies":{"@stellar/stellar-sdk":"^12.0.0"}}"#,
+        )
+        .unwrap();
+
+        let npm_member = dir.path.join("packages/web");
+        std::fs::create_dir_all(&npm_member).unwrap();
+        std::fs::write(
+            npm_member.join("package.json"),
+            r#"{"name":"web","devDependencies":{"@stellar/stellar-sdk":"^12.0.0"}}"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.path.join("pnpm-workspace.yaml"),
+            "packages:\n  - apps/*\n",
+        )
+        .unwrap();
+        let pnpm_member = dir.path.join("apps/api");
+        std::fs::create_dir_all(&pnpm_member).unwrap();
+        std::fs::write(
+            pnpm_member.join("package.json"),
+            r#"{"name":"api","dependencies":{"stellar-sdk":"^11.0.0"}}"#,
+        )
+        .unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Soroban);
+        assert!(details.diagnostics.is_empty(), "{:?}", details.diagnostics);
+        assert_eq!(
+            details.workspace_members,
+            vec!["apps/api", "crates/token", "packages/web"]
+        );
+        assert_eq!(
+            details.inspected,
+            vec![
+                "Cargo.toml",
+                "apps/api/package.json",
+                "crates/token/Cargo.toml",
+                "package.json",
+                "packages/web/package.json",
+                "pnpm-workspace.yaml",
+            ]
+        );
+
+        let soroban_ev = details
+            .capability_evidence
+            .iter()
+            .find(|c| c.capability == Capability::SorobanContract)
+            .expect("soroban evidence");
+        assert!(soroban_ev.evidence.iter().any(|ev| {
+            ev.manifest == "Cargo.toml"
+                && ev.dependency.as_deref() == Some("soroban-sdk")
+                && ev.section.as_deref() == Some("workspace.dependencies")
+        }));
+        assert!(soroban_ev.evidence.iter().any(|ev| {
+            ev.manifest == "crates/token/Cargo.toml"
+                && ev.dependency.as_deref() == Some("soroban-sdk")
+                && ev.section.as_deref() == Some("dependencies")
+        }));
+
+        let rpc_ev = details
+            .capability_evidence
+            .iter()
+            .find(|c| c.capability == Capability::RpcClient)
+            .expect("rpc evidence");
+        assert!(rpc_ev.evidence.iter().any(|ev| {
+            ev.manifest == "crates/token/Cargo.toml"
+                && ev.dependency.as_deref() == Some("stellar-rpc-client")
+                && ev.section.as_deref() == Some("dev-dependencies")
+        }));
+
+        let sdk_ev = details
+            .capability_evidence
+            .iter()
+            .find(|c| c.capability == Capability::StellarSdkDependency)
+            .expect("sdk evidence");
+        assert!(sdk_ev.evidence.iter().any(|ev| {
+            ev.manifest == "package.json"
+                && ev.dependency.as_deref() == Some("@stellar/stellar-sdk")
+                && ev.section.as_deref() == Some("peerDependencies")
+        }));
+        assert!(sdk_ev.evidence.iter().any(|ev| {
+            ev.manifest == "packages/web/package.json"
+                && ev.dependency.as_deref() == Some("@stellar/stellar-sdk")
+                && ev.section.as_deref() == Some("devDependencies")
+        }));
+        assert!(sdk_ev.evidence.iter().any(|ev| {
+            ev.manifest == "apps/api/package.json"
+                && ev.dependency.as_deref() == Some("stellar-sdk")
+                && ev.section.as_deref() == Some("dependencies")
+        }));
+    }
+
+    #[test]
+    fn detect_details_handles_invalid_root_cargo_and_package_json_cleanly() {
+        let dir = crate::test_support::temp_dir("detect-details-invalid-roots");
+        std::fs::write(dir.path.join("Cargo.toml"), "not valid toml [[[").unwrap();
+        std::fs::write(dir.path.join("package.json"), "{ not valid json").unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(details.context.capabilities.is_empty());
+        assert_eq!(details.inspected, vec!["Cargo.toml", "package.json"]);
+        let unparseable: Vec<_> = details
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == crate::workspace::DiagnosticCode::ManifestUnparseable)
+            .collect();
+        assert_eq!(unparseable.len(), 1);
+        assert!(unparseable[0].detail.contains("package.json"));
+    }
+
+    #[test]
+    fn overlapping_pnpm_and_npm_workspaces_do_not_duplicate_manifests_or_double_count_limit() {
+        let dir = crate::test_support::temp_dir("detect-js-ws-dedup-overlap");
+        std::fs::write(
+            dir.path.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        let root_pkg_raw = r#"{"name":"root","workspaces":["packages/*"]}"#;
+        std::fs::write(dir.path.join("package.json"), root_pkg_raw).unwrap();
+
+        // 40 packages: 40 + 40 = 80 > MAX_WORKSPACE_MEMBERS (64) if double-counted.
+        for i in 0..40 {
+            let pkg_dir = dir.path.join(format!("packages/p{i:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            let body = if i == 0 {
+                r#"{"dependencies":{"@stellar/stellar-sdk":"^13.0.0"}}"#
+            } else {
+                "{}"
+            };
+            std::fs::write(pkg_dir.join("package.json"), body).unwrap();
+        }
+
+        // Verify directly that the npm scan emits no duplicate members after pnpm.
+        let mut discovered = std::collections::BTreeSet::new();
+        let pnpm_scan = scan_pnpm_workspace_detailed_with_limit(
+            &dir.path,
+            MAX_WORKSPACE_MEMBERS,
+            &mut discovered,
+        );
+        assert_eq!(pnpm_scan.members.len(), 40);
+        assert_eq!(discovered.len(), 40);
+        let root_pkg_val: serde_json::Value = serde_json::from_str(root_pkg_raw).unwrap();
+        let npm_scan = scan_npm_workspace_detailed_from_value(
+            &dir.path,
+            MAX_WORKSPACE_MEMBERS.saturating_sub(pnpm_scan.members.len()),
+            &root_pkg_val,
+            &discovered,
+        );
+        assert!(
+            npm_scan.members.is_empty(),
+            "expected no duplicate npm members, got: {:?}",
+            npm_scan
+                .members
+                .iter()
+                .map(|m| m.path.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            npm_scan.diagnostics.is_empty(),
+            "expected no false scan-bound diagnostic, got: {:?}",
+            npm_scan.diagnostics
+        );
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::RpcConsumer);
+        assert_eq!(details.workspace_members.len(), 40);
+        assert!(
+            details.diagnostics.is_empty(),
+            "expected no diagnostics when 40 unique members overlap across pnpm and npm, got: {:?}",
+            details.diagnostics
+        );
+        let sdk_ev = details
+            .capability_evidence
+            .iter()
+            .find(|c| c.capability == Capability::StellarSdkDependency)
+            .expect("stellar sdk evidence");
+        assert_eq!(sdk_ev.evidence.len(), 1);
+        assert_eq!(sdk_ev.evidence[0].manifest, "packages/p00/package.json");
+    }
+
+    #[test]
+    fn partially_overlapping_pnpm_and_npm_workspaces_scan_unique_npm_members_without_duplication() {
+        let dir = crate::test_support::temp_dir("detect-js-ws-dedup-partial");
+        std::fs::write(
+            dir.path.join("pnpm-workspace.yaml"),
+            "packages:\n  - 'packages/*'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path.join("package.json"),
+            r#"{"name":"root","workspaces":["packages/*","apps/*"]}"#,
+        )
+        .unwrap();
+
+        // 40 overlapping packages + 10 unique apps = 50 total (within MAX_WORKSPACE_MEMBERS = 64).
+        for i in 0..40 {
+            let pkg_dir = dir.path.join(format!("packages/p{i:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            std::fs::write(pkg_dir.join("package.json"), "{}").unwrap();
+        }
+        // Include an invalid overlapping member to ensure its diagnostic is not duplicated.
+        let broken_dir = dir.path.join("packages/z_broken");
+        std::fs::create_dir_all(&broken_dir).unwrap();
+        std::fs::write(broken_dir.join("package.json"), "{ invalid json").unwrap();
+
+        for i in 0..10 {
+            let app_dir = dir.path.join(format!("apps/a{i:02}"));
+            std::fs::create_dir_all(&app_dir).unwrap();
+            let body = if i == 0 {
+                r#"{"dependencies":{"stellar-sdk":"^12.0.0"}}"#
+            } else {
+                "{}"
+            };
+            std::fs::write(app_dir.join("package.json"), body).unwrap();
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::StellarSdk);
+        assert_eq!(details.workspace_members.len(), 50);
+        assert!(details
+            .inspected
+            .contains(&"apps/a00/package.json".to_string()));
+        assert!(!details
+            .diagnostics
+            .iter()
+            .any(|d| d.code == crate::workspace::DiagnosticCode::ScanBoundReached));
+        let unparseable_count = details
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.code == crate::workspace::DiagnosticCode::ManifestUnparseable
+                    && d.detail.contains("packages/z_broken/package.json")
+            })
+            .count();
+        assert_eq!(
+            unparseable_count, 1,
+            "overlapping invalid member should only be diagnosed once: {:?}",
+            details.diagnostics
+        );
     }
 }

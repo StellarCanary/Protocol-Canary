@@ -94,6 +94,10 @@ pub struct ProjectSection {
     /// `"generic-stellar"` or `"unknown"` (the five [`ProjectType`] names,
     /// used as a user-declared override). Defaults to `"auto"`; any other
     /// string is rejected at parse time.
+    ///
+    /// Matching is exact and case-sensitive: every value is a lowercase
+    /// string, so `"Soroban"`, `"AUTO"` and `"Rpc-Consumer"` are rejected,
+    /// and so is a value with surrounding whitespace.
     #[serde(rename = "type", default)]
     pub project_type: ProjectTypeSetting,
 }
@@ -395,5 +399,319 @@ mod tests {
     fn unknown_project_type_string_is_rejected() {
         let result: Result<ProjectTypeSetting, _> = serde_json::from_str("\"not-a-type\"");
         assert!(result.is_err());
+    }
+
+    fn digest(hex: &str) -> String {
+        format!("sha256:{hex}")
+    }
+
+    fn valid_lock() -> LockFile {
+        LockFile {
+            lock_version: SUPPORTED_LOCK_VERSION,
+            tool: Some(LockTool {
+                version: "0.3.0".to_string(),
+            }),
+            fixtures: LockFixtures {
+                protocol: 28,
+                pack_digest: digest(&"0123456789abcdef".repeat(4)),
+                registry_version: SUPPORTED_REGISTRY_VERSION,
+                source: Some(LockSource::Release),
+                revision: Some("v1.0.0".to_string()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_valid_lock_file_passes_with_and_without_its_optional_fields() {
+        let full = valid_lock();
+        assert_eq!(full.validate(), Ok(()));
+
+        let mut minimal = full;
+        minimal.tool = None;
+        minimal.fixtures.source = None;
+        minimal.fixtures.revision = None;
+        minimal.fixtures.protocol = 0;
+        assert_eq!(minimal.validate(), Ok(()));
+    }
+
+    #[test]
+    fn unsupported_lock_versions_are_rejected() {
+        for version in [0, SUPPORTED_LOCK_VERSION + 1, u32::MAX] {
+            let mut lock = valid_lock();
+            lock.lock_version = version;
+            let message = lock.validate().unwrap_err();
+            assert!(
+                message.starts_with(&format!("lockVersion {version} is not supported")),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_registry_versions_are_rejected() {
+        for version in [SUPPORTED_REGISTRY_VERSION + 1, u32::MAX] {
+            let mut lock = valid_lock();
+            lock.fixtures.registry_version = version;
+            let message = lock.validate().unwrap_err();
+            assert!(
+                message.starts_with(&format!(
+                    "fixtures.registryVersion {version} is not supported"
+                )),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_invalid_pack_digest_or_tool_version_is_named_in_the_error() {
+        let mut lock = valid_lock();
+        lock.fixtures.pack_digest = digest(&"A".repeat(64));
+        let message = lock.validate().unwrap_err();
+        assert!(message.starts_with("fixtures.packDigest"), "{message}");
+
+        let mut lock = valid_lock();
+        lock.tool = Some(LockTool {
+            version: "v0.3.0".to_string(),
+        });
+        let message = lock.validate().unwrap_err();
+        assert!(
+            message.starts_with("tool.version \"v0.3.0\" is invalid"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn validate_reports_the_first_violation_only() {
+        let mut lock = valid_lock();
+        lock.lock_version = SUPPORTED_LOCK_VERSION + 1;
+        lock.fixtures.pack_digest = String::new();
+        lock.fixtures.registry_version = SUPPORTED_REGISTRY_VERSION + 1;
+        assert!(lock.validate().unwrap_err().starts_with("lockVersion"));
+
+        lock.lock_version = SUPPORTED_LOCK_VERSION;
+        assert!(lock
+            .validate()
+            .unwrap_err()
+            .starts_with("fixtures.packDigest"));
+    }
+
+    #[test]
+    fn pack_digests_need_the_prefix_and_64_lowercase_hex_digits() {
+        for valid in ["0".repeat(64), "f".repeat(64), "0123456789abcdef".repeat(4)] {
+            assert!(is_pack_digest(&digest(&valid)), "{valid}");
+        }
+        for invalid in [
+            String::new(),
+            digest(""),
+            "a".repeat(64),
+            digest(&"a".repeat(63)),
+            digest(&"a".repeat(65)),
+            digest(&"A".repeat(64)),
+            digest(&format!("{}F", "a".repeat(63))),
+            digest(&format!("{}g", "a".repeat(63))),
+            // 64 bytes, but not 64 hex digits.
+            digest(&format!("{}\u{e9}", "a".repeat(62))),
+            format!("SHA256:{}", "a".repeat(64)),
+            format!("sha512:{}", "a".repeat(64)),
+            format!(" sha256:{}", "a".repeat(64)),
+            format!("sha256:{}\n", "a".repeat(64)),
+        ] {
+            assert!(!is_pack_digest(&invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn release_versions_are_three_plain_decimal_numbers() {
+        for valid in ["0.0.0", "0.3.0", "1.0.0", "10.20.30", "1.91.0"] {
+            assert!(is_release_version(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "1",
+            "1.0",
+            "1.0.0.0",
+            "1..0",
+            ".1.0",
+            "1.0.",
+            "01.0.0",
+            "1.00.0",
+            "1.0.01",
+            "v1.0.0",
+            "V1.0.0",
+            "1.0.0-rc.1",
+            "1.0.0+build",
+            "+1.0.0",
+            "-1.0.0",
+            "1.0.x",
+            " 1.0.0",
+            "1.0.0 ",
+            "1.0.0\n",
+            "\u{661}.0.0",
+        ] {
+            assert!(!is_release_version(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn project_type_values_are_case_sensitive_lowercase() {
+        for rejected in [
+            "Soroban",
+            "SOROBAN",
+            "AUTO",
+            "Auto",
+            "Rpc-Consumer",
+            "Stellar-SDK",
+            "Generic-Stellar",
+            "UNKNOWN",
+            " soroban",
+            "soroban ",
+            "",
+        ] {
+            assert_eq!(
+                ProjectTypeSetting::from_str(rejected),
+                None,
+                "{rejected:?} must be rejected"
+            );
+        }
+        assert_eq!(
+            ProjectTypeSetting::from_str("soroban"),
+            Some(ProjectTypeSetting::Explicit(ProjectType::Soroban))
+        );
+        assert_eq!(
+            ProjectTypeSetting::from_str("auto"),
+            Some(ProjectTypeSetting::Auto)
+        );
+    }
+
+    #[test]
+    fn a_capitalized_project_type_in_toml_is_rejected_with_the_expected_values() {
+        for raw in ["Soroban", "AUTO"] {
+            let toml_text = format!("type = \"{raw}\"\n");
+            let error = toml::from_str::<ProjectSection>(&toml_text).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("invalid project type"), "{message}");
+            assert!(message.contains(raw), "{message}");
+            assert!(message.contains("\"soroban\""), "{message}");
+        }
+        let accepted = toml::from_str::<ProjectSection>("type = \"soroban\"\n").unwrap();
+        assert_eq!(
+            accepted.project_type,
+            ProjectTypeSetting::Explicit(ProjectType::Soroban)
+        );
+    }
+
+    const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn assert_unknown_field<T: std::fmt::Debug + serde::de::DeserializeOwned>(
+        valid: &str,
+        key: &str,
+    ) {
+        toml::from_str::<T>(valid).unwrap_or_else(|e| panic!("control input must parse: {e}"));
+        let with_unknown = format!("{valid}\n{key} = 1\n");
+        let error = toml::from_str::<T>(&with_unknown)
+            .expect_err("an unknown key must be rejected, not ignored");
+        let message = error.to_string();
+        assert!(
+            message.contains("unknown field") && message.contains(key),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn config_file_rejects_unknown_keys() {
+        assert_unknown_field::<ConfigFile>("version = 1\nprotocol = 28", "bogus");
+        // A misspelling of a real key is an unknown key, not a silent default.
+        assert_unknown_field::<ConfigFile>("version = 1\nprotocol = 28", "rpc_urls");
+    }
+
+    #[test]
+    fn project_section_rejects_unknown_keys() {
+        assert_unknown_field::<ProjectSection>("type = \"auto\"", "bogus");
+    }
+
+    #[test]
+    fn tests_section_rejects_unknown_keys() {
+        assert_unknown_field::<TestsSection>("xdr = true", "bogus");
+        assert_unknown_field::<TestsSection>("rpc = false", "sorobann");
+    }
+
+    #[test]
+    fn policy_section_rejects_unknown_keys() {
+        assert_unknown_field::<PolicySection>("warnings_are_failures = true", "bogus");
+        assert_unknown_field::<PolicySection>("", "warnings_are_failure");
+    }
+
+    #[test]
+    fn unknown_keys_inside_nested_config_tables_are_rejected_too() {
+        for table in ["project", "tests", "policy"] {
+            let text = format!("version = 1\nprotocol = 28\n\n[{table}]\nbogus = 1\n");
+            let error = toml::from_str::<ConfigFile>(&text).unwrap_err().to_string();
+            assert!(
+                error.contains("unknown field `bogus`"),
+                "[{table}]: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_file_rejects_unknown_keys() {
+        let valid = format!(
+            "lockVersion = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\n"
+        );
+        toml::from_str::<LockFile>(&valid).expect("control lockfile must parse");
+        // An unknown top-level key must be placed before the first table.
+        let top_level = format!("bogus = 1\n{valid}");
+        let error = toml::from_str::<LockFile>(&top_level)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown field `bogus`"), "{error}");
+    }
+
+    #[test]
+    fn lock_tool_rejects_unknown_keys() {
+        assert_unknown_field::<LockTool>("version = \"1.2.3\"", "bogus");
+    }
+
+    #[test]
+    fn lock_fixtures_rejects_unknown_keys() {
+        let valid = format!("protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1");
+        assert_unknown_field::<LockFixtures>(&valid, "bogus");
+        assert_unknown_field::<LockFixtures>(&valid, "packdigest");
+    }
+
+    #[test]
+    fn unknown_keys_inside_lock_tables_are_rejected_through_the_lock_file() {
+        let tool = format!(
+            "lockVersion = 1\n\n[tool]\nversion = \"1.0.0\"\nbogus = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\n"
+        );
+        let fixtures = format!(
+            "lockVersion = 1\n\n[fixtures]\nprotocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nbogus = 1\n"
+        );
+        for text in [tool, fixtures] {
+            let error = toml::from_str::<LockFile>(&text).unwrap_err().to_string();
+            assert!(error.contains("unknown field `bogus`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn lock_source_as_str_is_the_spelling_used_in_the_file() {
+        assert_eq!(LockSource::Directory.as_str(), "directory");
+        assert_eq!(LockSource::Release.as_str(), "release");
+    }
+
+    #[test]
+    fn lock_source_as_str_matches_what_the_parser_accepts() {
+        for source in [LockSource::Directory, LockSource::Release] {
+            let text = format!(
+                "protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nsource = \"{}\"\n",
+                source.as_str()
+            );
+            let fixtures: LockFixtures = toml::from_str(&text).unwrap();
+            assert_eq!(fixtures.source, Some(source));
+        }
+        let wrong_case = format!(
+            "protocol = 28\npackDigest = \"{DIGEST}\"\nregistryVersion = 1\nsource = \"Directory\"\n"
+        );
+        assert!(toml::from_str::<LockFixtures>(&wrong_case).is_err());
     }
 }

@@ -9,8 +9,10 @@
 use std::fmt;
 
 use stellar_xdr::{
-    ContractExecutable, LedgerCloseMeta, LedgerEntry, LedgerHeader, Limits, ReadXdr, StellarValue,
-    TransactionEnvelope,
+    AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
+    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry,
+    MuxedAccount, OfferEntry, ReadXdr, SignerKey, StellarValue, TransactionEnvelope,
+    TrustLineEntry, TtlEntry,
 };
 
 /// A type name a fixture can name in its `type` field.
@@ -21,8 +23,20 @@ pub enum XdrTypeName {
     ScVal,
     TransactionEnvelope,
     LedgerEntry,
+    LedgerKey,
     LedgerHeader,
     LedgerCloseMeta,
+    ConfigSettingEntry,
+    TtlEntry,
+    AccountEntry,
+    TrustLineEntry,
+    OfferEntry,
+    DataEntry,
+    ClaimableBalanceEntry,
+    LiquidityPoolEntry,
+    Asset,
+    MuxedAccount,
+    SignerKey,
 }
 
 impl fmt::Display for XdrTypeName {
@@ -33,8 +47,20 @@ impl fmt::Display for XdrTypeName {
             XdrTypeName::ScVal => f.write_str("ScVal"),
             XdrTypeName::TransactionEnvelope => f.write_str("TransactionEnvelope"),
             XdrTypeName::LedgerEntry => f.write_str("LedgerEntry"),
+            XdrTypeName::LedgerKey => f.write_str("LedgerKey"),
             XdrTypeName::LedgerHeader => f.write_str("LedgerHeader"),
             XdrTypeName::LedgerCloseMeta => f.write_str("LedgerCloseMeta"),
+            XdrTypeName::ConfigSettingEntry => f.write_str("ConfigSettingEntry"),
+            XdrTypeName::TtlEntry => f.write_str("TtlEntry"),
+            XdrTypeName::AccountEntry => f.write_str("AccountEntry"),
+            XdrTypeName::TrustLineEntry => f.write_str("TrustLineEntry"),
+            XdrTypeName::OfferEntry => f.write_str("OfferEntry"),
+            XdrTypeName::DataEntry => f.write_str("DataEntry"),
+            XdrTypeName::ClaimableBalanceEntry => f.write_str("ClaimableBalanceEntry"),
+            XdrTypeName::LiquidityPoolEntry => f.write_str("LiquidityPoolEntry"),
+            XdrTypeName::Asset => f.write_str("Asset"),
+            XdrTypeName::MuxedAccount => f.write_str("MuxedAccount"),
+            XdrTypeName::SignerKey => f.write_str("SignerKey"),
         }
     }
 }
@@ -49,12 +75,26 @@ impl std::str::FromStr for XdrTypeName {
             "ScVal" => Ok(XdrTypeName::ScVal),
             "TransactionEnvelope" => Ok(XdrTypeName::TransactionEnvelope),
             "LedgerEntry" => Ok(XdrTypeName::LedgerEntry),
+            "LedgerKey" => Ok(XdrTypeName::LedgerKey),
             "LedgerHeader" => Ok(XdrTypeName::LedgerHeader),
             "LedgerCloseMeta" => Ok(XdrTypeName::LedgerCloseMeta),
+            "ConfigSettingEntry" => Ok(XdrTypeName::ConfigSettingEntry),
+            "TtlEntry" => Ok(XdrTypeName::TtlEntry),
+            "AccountEntry" => Ok(XdrTypeName::AccountEntry),
+            "TrustLineEntry" => Ok(XdrTypeName::TrustLineEntry),
+            "OfferEntry" => Ok(XdrTypeName::OfferEntry),
+            "DataEntry" => Ok(XdrTypeName::DataEntry),
+            "ClaimableBalanceEntry" => Ok(XdrTypeName::ClaimableBalanceEntry),
+            "LiquidityPoolEntry" => Ok(XdrTypeName::LiquidityPoolEntry),
+            "Asset" => Ok(XdrTypeName::Asset),
+            "MuxedAccount" => Ok(XdrTypeName::MuxedAccount),
+            "SignerKey" => Ok(XdrTypeName::SignerKey),
             other => Err(format!(
                 "unsupported XDR type name {other:?}: supported types are: StellarValue, \
                  ContractExecutable, ScVal, TransactionEnvelope, LedgerEntry, \
-                 LedgerHeader, LedgerCloseMeta"
+                 LedgerKey, LedgerHeader, LedgerCloseMeta, ConfigSettingEntry, TtlEntry, \
+                 AccountEntry, TrustLineEntry, OfferEntry, DataEntry, \
+                 ClaimableBalanceEntry, LiquidityPoolEntry, Asset, MuxedAccount, SignerKey"
             )),
         }
     }
@@ -73,6 +113,9 @@ pub enum DecodedValue {
     /// an entire WASM module) dwarfs the other variants; the indirection
     /// keeps `DecodedValue` small enough to move.
     LedgerEntry(Box<LedgerEntry>),
+    /// Boxed to keep `DecodedValue` compact and consistent with the other
+    /// large ledger types.
+    LedgerKey(Box<LedgerKey>),
     /// Boxed because a full `LedgerHeader` (carrying hashes, skip list, and
     /// consensus values) is significantly larger than the smaller variants;
     /// the indirection keeps `DecodedValue` compact.
@@ -81,19 +124,29 @@ pub enum DecodedValue {
     /// of transaction results, upgrades, and ledger header history) dwarfs
     /// the other variants; the indirection keeps `DecodedValue` small enough to move.
     LedgerCloseMeta(Box<LedgerCloseMeta>),
+    ConfigSettingEntry(ConfigSettingEntry),
+    TtlEntry(TtlEntry),
+    AccountEntry(AccountEntry),
+    TrustLineEntry(TrustLineEntry),
+    OfferEntry(OfferEntry),
+    DataEntry(DataEntry),
+    ClaimableBalanceEntry(ClaimableBalanceEntry),
+    LiquidityPoolEntry(LiquidityPoolEntry),
+    Asset(Asset),
+    MuxedAccount(MuxedAccount),
+    SignerKey(SignerKey),
 }
 
 impl DecodedValue {
     /// The [`XdrTypeName`] of the concrete variant this value holds.
     ///
     /// `DecodedValue` is a tagged enum: whichever variant was produced by
-    /// [`decode`] or one of the typed helpers ([`decode_transaction_envelope`],
-    /// [`decode_ledger_entry`], [`decode_ledger_header`],
-    /// [`decode_ledger_close_meta`]) — `StellarValue`,
-    /// `ContractExecutable`, `ScVal`, `TransactionEnvelope`, `LedgerEntry`,
-    /// `LedgerHeader`, or `LedgerCloseMeta` — this reports the matching
-    /// [`XdrTypeName`] without inspecting the payload. The input is simply
-    /// the decoded value itself (`&self`).
+    /// [`decode`] or one of the typed helpers (such as
+    /// [`decode_transaction_envelope`] or [`decode_ledger_entry`]) — for
+    /// example `StellarValue`, `LedgerEntry`, `ConfigSettingEntry`,
+    /// `TtlEntry`, `AccountEntry`, `Asset`, or `SignerKey` — this reports
+    /// the matching [`XdrTypeName`] without inspecting the payload. The
+    /// input is simply the decoded value itself (`&self`).
     ///
     /// This is infallible: it cannot fail and never panics, because every
     /// variant maps to exactly one type name.
@@ -112,8 +165,20 @@ impl DecodedValue {
             DecodedValue::ScVal(_) => XdrTypeName::ScVal,
             DecodedValue::TransactionEnvelope(_) => XdrTypeName::TransactionEnvelope,
             DecodedValue::LedgerEntry(_) => XdrTypeName::LedgerEntry,
+            DecodedValue::LedgerKey(_) => XdrTypeName::LedgerKey,
             DecodedValue::LedgerHeader(_) => XdrTypeName::LedgerHeader,
             DecodedValue::LedgerCloseMeta(_) => XdrTypeName::LedgerCloseMeta,
+            DecodedValue::ConfigSettingEntry(_) => XdrTypeName::ConfigSettingEntry,
+            DecodedValue::TtlEntry(_) => XdrTypeName::TtlEntry,
+            DecodedValue::AccountEntry(_) => XdrTypeName::AccountEntry,
+            DecodedValue::TrustLineEntry(_) => XdrTypeName::TrustLineEntry,
+            DecodedValue::OfferEntry(_) => XdrTypeName::OfferEntry,
+            DecodedValue::DataEntry(_) => XdrTypeName::DataEntry,
+            DecodedValue::ClaimableBalanceEntry(_) => XdrTypeName::ClaimableBalanceEntry,
+            DecodedValue::LiquidityPoolEntry(_) => XdrTypeName::LiquidityPoolEntry,
+            DecodedValue::Asset(_) => XdrTypeName::Asset,
+            DecodedValue::MuxedAccount(_) => XdrTypeName::MuxedAccount,
+            DecodedValue::SignerKey(_) => XdrTypeName::SignerKey,
         }
     }
 
@@ -137,8 +202,20 @@ impl DecodedValue {
             DecodedValue::ScVal(value) => serde_json::to_value(value),
             DecodedValue::TransactionEnvelope(value) => serde_json::to_value(value),
             DecodedValue::LedgerEntry(value) => serde_json::to_value(value),
+            DecodedValue::LedgerKey(value) => serde_json::to_value(value),
             DecodedValue::LedgerHeader(value) => serde_json::to_value(value),
             DecodedValue::LedgerCloseMeta(value) => serde_json::to_value(value),
+            DecodedValue::ConfigSettingEntry(value) => serde_json::to_value(value),
+            DecodedValue::TtlEntry(value) => serde_json::to_value(value),
+            DecodedValue::AccountEntry(value) => serde_json::to_value(value),
+            DecodedValue::TrustLineEntry(value) => serde_json::to_value(value),
+            DecodedValue::OfferEntry(value) => serde_json::to_value(value),
+            DecodedValue::DataEntry(value) => serde_json::to_value(value),
+            DecodedValue::ClaimableBalanceEntry(value) => serde_json::to_value(value),
+            DecodedValue::LiquidityPoolEntry(value) => serde_json::to_value(value),
+            DecodedValue::Asset(value) => serde_json::to_value(value),
+            DecodedValue::MuxedAccount(value) => serde_json::to_value(value),
+            DecodedValue::SignerKey(value) => serde_json::to_value(value),
         }
     }
 }
@@ -258,6 +335,16 @@ pub fn decode_ledger_entry(base64_text: &str) -> Result<LedgerEntry, XdrDecodeEr
     read_xdr_from_base64(XdrTypeName::LedgerEntry, base64_text)
 }
 
+/// Decodes base64 LedgerKey XDR (the key identifying a ledger entry).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `LedgerKey`, or when bytes remain
+/// after the value. Re-encoding the result with
+/// [`crate::encode_ledger_key`] reproduces the input byte for byte.
+pub fn decode_ledger_key(base64_text: &str) -> Result<LedgerKey, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::LedgerKey, base64_text)
+}
+
 /// Decodes base64 LedgerHeader XDR.
 ///
 /// Fails with [`XdrDecodeError`] when the input is not valid base64, when
@@ -276,6 +363,123 @@ pub fn decode_ledger_header(base64_text: &str) -> Result<LedgerHeader, XdrDecode
 /// [`crate::encode_ledger_close_meta`] reproduces the input byte for byte.
 pub fn decode_ledger_close_meta(base64_text: &str) -> Result<LedgerCloseMeta, XdrDecodeError> {
     read_xdr_from_base64(XdrTypeName::LedgerCloseMeta, base64_text)
+}
+
+/// Decodes base64 ConfigSettingEntry XDR (a Soroban configuration entry).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `ConfigSettingEntry`, or when bytes
+/// remain after the value. Re-encoding the result with
+/// [`crate::encode_config_setting_entry`] reproduces the input byte for byte.
+pub fn decode_config_setting_entry(
+    base64_text: &str,
+) -> Result<ConfigSettingEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::ConfigSettingEntry, base64_text)
+}
+
+/// Decodes base64 TtlEntry XDR (a state-archival TTL entry).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `TtlEntry`, or when bytes remain
+/// after the value. Re-encoding the result with [`crate::encode_ttl_entry`]
+/// reproduces the input byte for byte.
+pub fn decode_ttl_entry(base64_text: &str) -> Result<TtlEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::TtlEntry, base64_text)
+}
+
+/// Decodes base64 AccountEntry XDR (the account payload of a `LedgerEntry`).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `AccountEntry`, or when bytes remain
+/// after the value. Re-encoding the result with
+/// [`crate::encode_account_entry`] reproduces the input byte for byte.
+pub fn decode_account_entry(base64_text: &str) -> Result<AccountEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::AccountEntry, base64_text)
+}
+
+/// Decodes base64 TrustLineEntry XDR (a trustline payload).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `TrustLineEntry`, or when bytes
+/// remain after the value. Re-encoding the result with
+/// [`crate::encode_trust_line_entry`] reproduces the input byte for byte.
+pub fn decode_trust_line_entry(base64_text: &str) -> Result<TrustLineEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::TrustLineEntry, base64_text)
+}
+
+/// Decodes base64 OfferEntry XDR (a DEX offer payload).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `OfferEntry`, or when bytes remain
+/// after the value. Re-encoding the result with [`crate::encode_offer_entry`]
+/// reproduces the input byte for byte.
+pub fn decode_offer_entry(base64_text: &str) -> Result<OfferEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::OfferEntry, base64_text)
+}
+
+/// Decodes base64 DataEntry XDR (an account data-entry payload).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `DataEntry`, or when bytes remain
+/// after the value. Re-encoding the result with [`crate::encode_data_entry`]
+/// reproduces the input byte for byte.
+pub fn decode_data_entry(base64_text: &str) -> Result<DataEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::DataEntry, base64_text)
+}
+
+/// Decodes base64 ClaimableBalanceEntry XDR (a claimable-balance payload).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `ClaimableBalanceEntry`, or when
+/// bytes remain after the value. Re-encoding the result with
+/// [`crate::encode_claimable_balance_entry`] reproduces the input byte for
+/// byte.
+pub fn decode_claimable_balance_entry(
+    base64_text: &str,
+) -> Result<ClaimableBalanceEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::ClaimableBalanceEntry, base64_text)
+}
+
+/// Decodes base64 LiquidityPoolEntry XDR (a liquidity-pool payload).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `LiquidityPoolEntry`, or when bytes
+/// remain after the value. Re-encoding the result with
+/// [`crate::encode_liquidity_pool_entry`] reproduces the input byte for byte.
+pub fn decode_liquidity_pool_entry(
+    base64_text: &str,
+) -> Result<LiquidityPoolEntry, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::LiquidityPoolEntry, base64_text)
+}
+
+/// Decodes base64 Asset XDR (native or a credit alphanumeric asset).
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `Asset`, or when bytes remain after
+/// the value. Re-encoding the result with [`crate::encode_asset`]
+/// reproduces the input byte for byte.
+pub fn decode_asset(base64_text: &str) -> Result<Asset, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::Asset, base64_text)
+}
+
+/// Decodes base64 MuxedAccount XDR.
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `MuxedAccount`, or when bytes
+/// remain after the value. Re-encoding the result with
+/// [`crate::encode_muxed_account`] reproduces the input byte for byte.
+pub fn decode_muxed_account(base64_text: &str) -> Result<MuxedAccount, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::MuxedAccount, base64_text)
+}
+
+/// Decodes base64 SignerKey XDR.
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `SignerKey`, or when bytes remain
+/// after the value. Re-encoding the result with [`crate::encode_signer_key`]
+/// reproduces the input byte for byte.
+pub fn decode_signer_key(base64_text: &str) -> Result<SignerKey, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::SignerKey, base64_text)
 }
 
 /// Decodes `base64` as the named XDR type.
@@ -302,10 +506,47 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
         }
         XdrTypeName::LedgerEntry => LedgerEntry::from_xdr_base64(base64, Limits::none())
             .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
+        XdrTypeName::LedgerKey => LedgerKey::from_xdr_base64(base64, Limits::none())
+            .map(|key| DecodedValue::LedgerKey(Box::new(key))),
         XdrTypeName::LedgerHeader => LedgerHeader::from_xdr_base64(base64, Limits::none())
             .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
         XdrTypeName::LedgerCloseMeta => LedgerCloseMeta::from_xdr_base64(base64, Limits::none())
             .map(|meta| DecodedValue::LedgerCloseMeta(Box::new(meta))),
+        XdrTypeName::ConfigSettingEntry => {
+            ConfigSettingEntry::from_xdr_base64(base64, Limits::none())
+                .map(DecodedValue::ConfigSettingEntry)
+        }
+        XdrTypeName::TtlEntry => {
+            TtlEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::TtlEntry)
+        }
+        XdrTypeName::AccountEntry => {
+            AccountEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::AccountEntry)
+        }
+        XdrTypeName::TrustLineEntry => TrustLineEntry::from_xdr_base64(base64, Limits::none())
+            .map(DecodedValue::TrustLineEntry),
+        XdrTypeName::OfferEntry => {
+            OfferEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::OfferEntry)
+        }
+        XdrTypeName::DataEntry => {
+            DataEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::DataEntry)
+        }
+        XdrTypeName::ClaimableBalanceEntry => {
+            ClaimableBalanceEntry::from_xdr_base64(base64, Limits::none())
+                .map(DecodedValue::ClaimableBalanceEntry)
+        }
+        XdrTypeName::LiquidityPoolEntry => {
+            LiquidityPoolEntry::from_xdr_base64(base64, Limits::none())
+                .map(DecodedValue::LiquidityPoolEntry)
+        }
+        XdrTypeName::Asset => {
+            Asset::from_xdr_base64(base64, Limits::none()).map(DecodedValue::Asset)
+        }
+        XdrTypeName::MuxedAccount => {
+            MuxedAccount::from_xdr_base64(base64, Limits::none()).map(DecodedValue::MuxedAccount)
+        }
+        XdrTypeName::SignerKey => {
+            SignerKey::from_xdr_base64(base64, Limits::none()).map(DecodedValue::SignerKey)
+        }
     }
 }
 
@@ -395,6 +636,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_ledger_key_type_name() {
+        assert_eq!(
+            "LedgerKey".parse::<XdrTypeName>().unwrap(),
+            XdrTypeName::LedgerKey
+        );
+        assert_eq!(XdrTypeName::LedgerKey.to_string(), "LedgerKey");
+    }
+
+    #[test]
     fn parses_the_ledger_header_type_name() {
         assert_eq!(
             "LedgerHeader".parse::<XdrTypeName>().unwrap(),
@@ -410,6 +660,186 @@ mod tests {
             XdrTypeName::LedgerCloseMeta
         );
         assert_eq!(XdrTypeName::LedgerCloseMeta.to_string(), "LedgerCloseMeta");
+    }
+
+    #[test]
+    fn parses_the_new_type_names() {
+        for (name, type_name) in [
+            ("ConfigSettingEntry", XdrTypeName::ConfigSettingEntry),
+            ("TtlEntry", XdrTypeName::TtlEntry),
+            ("AccountEntry", XdrTypeName::AccountEntry),
+            ("TrustLineEntry", XdrTypeName::TrustLineEntry),
+            ("OfferEntry", XdrTypeName::OfferEntry),
+            ("DataEntry", XdrTypeName::DataEntry),
+            ("ClaimableBalanceEntry", XdrTypeName::ClaimableBalanceEntry),
+            ("LiquidityPoolEntry", XdrTypeName::LiquidityPoolEntry),
+            ("Asset", XdrTypeName::Asset),
+            ("MuxedAccount", XdrTypeName::MuxedAccount),
+            ("SignerKey", XdrTypeName::SignerKey),
+        ] {
+            assert_eq!(name.parse::<XdrTypeName>().unwrap(), type_name);
+            assert_eq!(type_name.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn unknown_type_name_error_lists_the_new_supported_types() {
+        let err = "NotARealType".parse::<XdrTypeName>().unwrap_err();
+        for supported in [
+            "ConfigSettingEntry",
+            "TtlEntry",
+            "AccountEntry",
+            "TrustLineEntry",
+            "OfferEntry",
+            "DataEntry",
+            "ClaimableBalanceEntry",
+            "LiquidityPoolEntry",
+            "Asset",
+            "MuxedAccount",
+            "SignerKey",
+        ] {
+            assert!(err.contains(supported), "{err} should list {supported}");
+        }
+    }
+
+    #[test]
+    fn decode_fails_on_garbage_input_for_the_new_types() {
+        for type_name in [
+            XdrTypeName::ConfigSettingEntry,
+            XdrTypeName::TtlEntry,
+            XdrTypeName::AccountEntry,
+            XdrTypeName::TrustLineEntry,
+            XdrTypeName::OfferEntry,
+            XdrTypeName::DataEntry,
+            XdrTypeName::ClaimableBalanceEntry,
+            XdrTypeName::LiquidityPoolEntry,
+            XdrTypeName::Asset,
+            XdrTypeName::MuxedAccount,
+            XdrTypeName::SignerKey,
+        ] {
+            assert!(
+                decode(type_name, "not-valid-base64-xdr!!!").is_err(),
+                "{type_name} must reject non-base64 input"
+            );
+            assert!(
+                decode(type_name, "AAAA").is_err(),
+                "{type_name} must reject a truncated payload"
+            );
+            assert!(
+                decode(type_name, "").is_err(),
+                "{type_name} must reject an empty payload"
+            );
+        }
+    }
+
+    /// Every typed helper for the new types decodes its default value,
+    /// reports non-base64 input at offset 0, and rejects truncated and
+    /// trailing-byte payloads as `InvalidXdr` naming the right type.
+    #[test]
+    fn typed_decode_helpers_for_the_new_types_decode_and_reject_bad_input() {
+        use base64::Engine as _;
+        use stellar_xdr::WriteXdr;
+
+        fn check<T>(
+            type_name: XdrTypeName,
+            decode_fn: fn(&str) -> Result<T, XdrDecodeError>,
+            value: T,
+        ) where
+            T: Clone + std::fmt::Debug + PartialEq + WriteXdr,
+        {
+            let base64 = value.to_xdr_base64(Limits::none()).unwrap();
+            assert_eq!(decode_fn(&base64).unwrap(), value, "{type_name}");
+
+            let err = decode_fn("not valid base64!!!").unwrap_err();
+            assert!(
+                matches!(err, XdrDecodeError::InvalidBase64(_)),
+                "{type_name}: {err:?}"
+            );
+            assert_eq!(err.byte_offset(), 0, "{type_name}");
+
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&base64)
+                .unwrap();
+            let truncated = &bytes[..bytes.len() / 2];
+            let err = decode_fn(&base64::engine::general_purpose::STANDARD.encode(truncated))
+                .unwrap_err();
+            match &err {
+                XdrDecodeError::InvalidXdr {
+                    type_name: got,
+                    offset,
+                    ..
+                } => {
+                    assert_eq!(*got, type_name);
+                    assert!(*offset <= truncated.len() as u64, "{type_name}: {offset}");
+                }
+                other => panic!("{type_name}: expected InvalidXdr, got {other:?}"),
+            }
+
+            let mut trailing = bytes.clone();
+            trailing.extend_from_slice(&[0, 0, 0, 0]);
+            let err = decode_fn(&base64::engine::general_purpose::STANDARD.encode(&trailing))
+                .unwrap_err();
+            match &err {
+                XdrDecodeError::InvalidXdr {
+                    type_name: got,
+                    offset,
+                    message,
+                } => {
+                    assert_eq!(*got, type_name);
+                    assert_eq!(*offset, bytes.len() as u64, "{type_name}");
+                    assert!(message.contains("trailing"), "{type_name}: {message}");
+                }
+                other => panic!("{type_name}: expected InvalidXdr, got {other:?}"),
+            }
+        }
+
+        check(
+            XdrTypeName::ConfigSettingEntry,
+            decode_config_setting_entry,
+            ConfigSettingEntry::default(),
+        );
+        check(XdrTypeName::TtlEntry, decode_ttl_entry, TtlEntry::default());
+        check(
+            XdrTypeName::AccountEntry,
+            decode_account_entry,
+            AccountEntry::default(),
+        );
+        check(
+            XdrTypeName::TrustLineEntry,
+            decode_trust_line_entry,
+            TrustLineEntry::default(),
+        );
+        check(
+            XdrTypeName::OfferEntry,
+            decode_offer_entry,
+            OfferEntry::default(),
+        );
+        check(
+            XdrTypeName::DataEntry,
+            decode_data_entry,
+            DataEntry::default(),
+        );
+        check(
+            XdrTypeName::ClaimableBalanceEntry,
+            decode_claimable_balance_entry,
+            ClaimableBalanceEntry::default(),
+        );
+        check(
+            XdrTypeName::LiquidityPoolEntry,
+            decode_liquidity_pool_entry,
+            LiquidityPoolEntry::default(),
+        );
+        check(XdrTypeName::Asset, decode_asset, Asset::default());
+        check(
+            XdrTypeName::MuxedAccount,
+            decode_muxed_account,
+            MuxedAccount::default(),
+        );
+        check(
+            XdrTypeName::SignerKey,
+            decode_signer_key,
+            SignerKey::default(),
+        );
     }
 
     #[test]

@@ -45,7 +45,19 @@ pub async fn execute(
 }
 
 fn run_xdr(fixtures: &[XdrFixture], context: &ExecutionContext) -> Vec<CompatibilityResult> {
-    let runner = DefaultXdrRunner;
+    run_xdr_with(&DefaultXdrRunner, fixtures, context)
+}
+
+/// Runs XDR fixtures with a caller-supplied [`XdrRunner`], in order.
+///
+/// This is the XDR half of [`execute`] with the runner made explicit, so the
+/// conversion of a runner `Err(..)` into a [`Status::Error`] result (which the
+/// result cache never stores) can be exercised without a real XDR failure.
+pub fn run_xdr_with<R: XdrRunner>(
+    runner: &R,
+    fixtures: &[XdrFixture],
+    context: &ExecutionContext,
+) -> Vec<CompatibilityResult> {
     fixtures
         .iter()
         .map(|fixture| {

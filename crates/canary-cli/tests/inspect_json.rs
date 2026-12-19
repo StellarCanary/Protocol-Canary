@@ -110,7 +110,7 @@ fn inspect_format_json_emits_valid_ca03_json() {
 
     // Fingerprint fields
     assert_eq!(doc["fingerprint"]["fingerprintVersion"], 1);
-    assert_eq!(doc["fingerprint"]["detector"], 1);
+    assert_eq!(doc["fingerprint"]["detector"], 2);
     let digest = doc["fingerprint"]["digest"]
         .as_str()
         .expect("digest string");
@@ -479,4 +479,28 @@ fn inspect_json_reports_an_explicit_empty_capabilities_array() {
         err.contains("required field `capabilities` is missing"),
         "unexpected schema error: {err}"
     );
+}
+
+#[test]
+fn inspect_json_reports_an_explicit_config_path_relative_to_the_root() {
+    let dir = TempProject::new("inspect-json-config-path");
+    dir.write("project/.stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write("project/sub/keep.txt", "");
+    dir.write("outside.toml", OFFLINE_CONFIG);
+    let root = dir.path.join("project");
+
+    for (config, expected) in [
+        (
+            "./sub/../.stellar-canary.toml",
+            Some(".stellar-canary.toml"),
+        ),
+        // Found and used, but its location is not disclosed.
+        ("../outside.toml", None),
+    ] {
+        let output = run_in(&root, &["inspect", "--format", "json", "--config", config]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let doc: Value = serde_json::from_str(&stdout(&output)).expect("valid JSON document");
+        assert_eq!(doc["config"]["found"], true, "{config}");
+        assert_eq!(doc["config"]["path"].as_str(), expected, "{config}");
+    }
 }

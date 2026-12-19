@@ -1,0 +1,442 @@
+//! Roundtrip, JSON, typed-helper, fixture-runner, and malformed-input
+//! coverage for the XDR types added for Soroban configuration and
+//! state-archival fixtures (#930), the classic ledger entry payloads
+//! (#931), and the `Asset`/`MuxedAccount`/`SignerKey` primitives (#932).
+//!
+//! Every value goes through the generic `decode`/`encode`/`to_json` path a
+//! fixture takes, and (where a typed helper exists) the typed
+//! `decode_*`/`encode_*` pair must agree byte for byte.
+
+use std::path::Path;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+
+use canary_core::{
+    CacheStore, ExecutionContext, FixtureStore, GitContext, NetworkContext, NetworkName,
+    ProjectContext, ProjectType, ProtocolVersion, RunOptions, Status,
+};
+use canary_fixtures::parse_fixture_str;
+use canary_xdr::{
+    decode, decode_account_entry, decode_asset, decode_claimable_balance_entry,
+    decode_config_setting_entry, decode_data_entry, decode_ledger_key, decode_liquidity_pool_entry,
+    decode_muxed_account, decode_offer_entry, decode_signer_key, decode_trust_line_entry,
+    decode_ttl_entry, encode, encode_account_entry, encode_asset, encode_claimable_balance_entry,
+    encode_config_setting_entry, encode_data_entry, encode_ledger_key, encode_liquidity_pool_entry,
+    encode_muxed_account, encode_offer_entry, encode_signer_key, encode_trust_line_entry,
+    encode_ttl_entry, DecodedValue, DefaultXdrRunner, XdrFixture, XdrRunner, XdrTypeName,
+};
+use stellar_xdr::{
+    AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
+    ConfigSettingEntry, DataEntry, Hash, LedgerKey, LiquidityPoolEntry, MuxedAccount,
+    MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TrustLineEntry, TtlEntry, Uint256,
+};
+
+fn assert_generic_roundtrip(type_name: XdrTypeName, value: &DecodedValue) {
+    let encoded = encode(value).expect("encodes");
+    let decoded = decode(type_name, &encoded).expect("decodes");
+    assert_eq!(decoded.type_name(), type_name);
+    assert_eq!(
+        encode(&decoded).expect("re-encodes"),
+        encoded,
+        "{type_name} must round-trip byte for byte"
+    );
+    assert_eq!(
+        decoded.to_json().expect("to_json"),
+        value.to_json().expect("to_json"),
+        "{type_name} JSON must survive a roundtrip"
+    );
+}
+
+fn issuer(seed: u8) -> AccountId {
+    AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([seed; 32])))
+}
+
+#[test]
+fn config_setting_and_ttl_entries_roundtrip_and_match_typed_helpers() {
+    let config = ConfigSettingEntry::ContractDataKeySizeBytes(1_234);
+    let value = DecodedValue::ConfigSettingEntry(config.clone());
+    assert_generic_roundtrip(XdrTypeName::ConfigSettingEntry, &value);
+    assert_eq!(
+        value.to_json().unwrap(),
+        serde_json::json!({ "contract_data_key_size_bytes": 1234 })
+    );
+    let typed_base64 = encode_config_setting_entry(&config).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_config_setting_entry(&typed_base64).unwrap(), config);
+
+    // A second union arm, so the test does not only exercise `u32` payloads.
+    let max_size = ConfigSettingEntry::ContractMaxSizeBytes(65_536);
+    assert_generic_roundtrip(
+        XdrTypeName::ConfigSettingEntry,
+        &DecodedValue::ConfigSettingEntry(max_size),
+    );
+
+    let ttl = TtlEntry {
+        key_hash: Hash([7; 32]),
+        live_until_ledger_seq: 9_876_543,
+    };
+    let value = DecodedValue::TtlEntry(ttl.clone());
+    assert_generic_roundtrip(XdrTypeName::TtlEntry, &value);
+    let json = value.to_json().unwrap();
+    assert_eq!(json["live_until_ledger_seq"], serde_json::json!(9_876_543));
+    assert_eq!(
+        json["key_hash"],
+        serde_json::json!("0707070707070707070707070707070707070707070707070707070707070707")
+    );
+    let typed_base64 = encode_ttl_entry(&ttl).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_ttl_entry(&typed_base64).unwrap(), ttl);
+}
+
+#[test]
+fn classic_ledger_entry_payloads_roundtrip_and_match_typed_helpers() {
+    let account = AccountEntry {
+        account_id: issuer(1),
+        balance: 10_000,
+        num_sub_entries: 3,
+        flags: 1,
+        ..AccountEntry::default()
+    };
+    let value = DecodedValue::AccountEntry(account.clone());
+    assert_generic_roundtrip(XdrTypeName::AccountEntry, &value);
+    assert_eq!(
+        value.to_json().unwrap()["balance"],
+        serde_json::json!("10000")
+    );
+    let typed_base64 = encode_account_entry(&account).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_account_entry(&typed_base64).unwrap(), account);
+
+    let trustline = TrustLineEntry {
+        account_id: issuer(2),
+        balance: 500,
+        limit: 9_999,
+        flags: 2,
+        ..TrustLineEntry::default()
+    };
+    let value = DecodedValue::TrustLineEntry(trustline.clone());
+    assert_generic_roundtrip(XdrTypeName::TrustLineEntry, &value);
+    assert_eq!(
+        value.to_json().unwrap()["balance"],
+        serde_json::json!("500")
+    );
+    assert_eq!(value.to_json().unwrap()["limit"], serde_json::json!("9999"));
+    let typed_base64 = encode_trust_line_entry(&trustline).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_trust_line_entry(&typed_base64).unwrap(), trustline);
+
+    let offer = OfferEntry {
+        seller_id: issuer(3),
+        offer_id: 42,
+        amount: 777,
+        ..OfferEntry::default()
+    };
+    let value = DecodedValue::OfferEntry(offer.clone());
+    assert_generic_roundtrip(XdrTypeName::OfferEntry, &value);
+    assert_eq!(
+        value.to_json().unwrap()["offer_id"],
+        serde_json::json!("42")
+    );
+    assert_eq!(value.to_json().unwrap()["amount"], serde_json::json!("777"));
+    let typed_base64 = encode_offer_entry(&offer).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_offer_entry(&typed_base64).unwrap(), offer);
+
+    let data = DataEntry {
+        account_id: issuer(4),
+        ..DataEntry::default()
+    };
+    let value = DecodedValue::DataEntry(data.clone());
+    assert_generic_roundtrip(XdrTypeName::DataEntry, &value);
+    let typed_base64 = encode_data_entry(&data).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_data_entry(&typed_base64).unwrap(), data);
+
+    let claimable = ClaimableBalanceEntry {
+        asset: Asset::Native,
+        amount: 12_345,
+        ..ClaimableBalanceEntry::default()
+    };
+    let value = DecodedValue::ClaimableBalanceEntry(claimable.clone());
+    assert_generic_roundtrip(XdrTypeName::ClaimableBalanceEntry, &value);
+    assert_eq!(
+        value.to_json().unwrap()["amount"],
+        serde_json::json!("12345")
+    );
+    let typed_base64 = encode_claimable_balance_entry(&claimable).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(
+        decode_claimable_balance_entry(&typed_base64).unwrap(),
+        claimable
+    );
+
+    let pool = LiquidityPoolEntry::default();
+    let value = DecodedValue::LiquidityPoolEntry(pool.clone());
+    assert_generic_roundtrip(XdrTypeName::LiquidityPoolEntry, &value);
+    let typed_base64 = encode_liquidity_pool_entry(&pool).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_liquidity_pool_entry(&typed_base64).unwrap(), pool);
+}
+
+#[test]
+fn asset_muxed_account_and_signer_key_roundtrip_and_match_typed_helpers() {
+    let native = Asset::Native;
+    let value = DecodedValue::Asset(native.clone());
+    assert_generic_roundtrip(XdrTypeName::Asset, &value);
+    assert_eq!(value.to_json().unwrap(), serde_json::json!("native"));
+    let typed_base64 = encode_asset(&native).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_asset(&typed_base64).unwrap(), native);
+
+    let credit = Asset::CreditAlphanum4(AlphaNum4 {
+        asset_code: AssetCode4(*b"USDC"),
+        issuer: issuer(9),
+    });
+    let value = DecodedValue::Asset(credit.clone());
+    assert_generic_roundtrip(XdrTypeName::Asset, &value);
+    assert_eq!(
+        value.to_json().unwrap(),
+        serde_json::to_value(&credit).unwrap()
+    );
+    let typed_base64 = encode_asset(&credit).expect("typed encodes");
+    assert_eq!(decode_asset(&typed_base64).unwrap(), credit);
+
+    let muxed = MuxedAccount::MuxedEd25519(MuxedAccountMed25519 {
+        id: 42,
+        ed25519: Uint256([9; 32]),
+    });
+    let value = DecodedValue::MuxedAccount(muxed.clone());
+    assert_generic_roundtrip(XdrTypeName::MuxedAccount, &value);
+    assert!(
+        value
+            .to_json()
+            .unwrap()
+            .as_str()
+            .is_some_and(|s| s.starts_with('M')),
+        "muxed accounts serialize as M... strkeys: {}",
+        value.to_json().unwrap()
+    );
+    let typed_base64 = encode_muxed_account(&muxed).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_muxed_account(&typed_base64).unwrap(), muxed);
+
+    let plain = MuxedAccount::Ed25519(Uint256([3; 32]));
+    assert_generic_roundtrip(
+        XdrTypeName::MuxedAccount,
+        &DecodedValue::MuxedAccount(plain),
+    );
+
+    let signer = SignerKey::HashX(Uint256([5; 32]));
+    let value = DecodedValue::SignerKey(signer.clone());
+    assert_generic_roundtrip(XdrTypeName::SignerKey, &value);
+    assert_eq!(
+        value.to_json().unwrap(),
+        serde_json::to_value(&signer).unwrap()
+    );
+    let typed_base64 = encode_signer_key(&signer).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_signer_key(&typed_base64).unwrap(), signer);
+
+    let pre_auth = SignerKey::PreAuthTx(Uint256([6; 32]));
+    assert_generic_roundtrip(XdrTypeName::SignerKey, &DecodedValue::SignerKey(pre_auth));
+}
+
+#[test]
+fn ledger_key_roundtrips_and_matches_typed_helpers() {
+    let key = LedgerKey::Account(stellar_xdr::LedgerKeyAccount {
+        account_id: issuer(5),
+    });
+    let value = DecodedValue::LedgerKey(Box::new(key.clone()));
+    assert_generic_roundtrip(XdrTypeName::LedgerKey, &value);
+    assert_eq!(value.type_name(), XdrTypeName::LedgerKey);
+    assert_eq!(
+        value.to_json().unwrap(),
+        serde_json::to_value(&key).unwrap(),
+        "LedgerKey JSON must match stellar-xdr's representation"
+    );
+    let typed_base64 = encode_ledger_key(&key).expect("typed encodes");
+    assert_eq!(encode(&value).unwrap(), typed_base64);
+    assert_eq!(decode_ledger_key(&typed_base64).unwrap(), key);
+
+    // Truncated and trailing-byte inputs are rejected by the typed helper.
+    let bytes = STANDARD.decode(&typed_base64).unwrap();
+    let truncated = STANDARD.encode(&bytes[..bytes.len() / 2]);
+    assert!(decode_ledger_key(&truncated).is_err());
+    let mut trailing = bytes;
+    trailing.extend_from_slice(&[0, 0, 0, 0]);
+    assert!(decode_ledger_key(&STANDARD.encode(&trailing)).is_err());
+}
+
+#[test]
+fn malformed_xdr_is_rejected_for_every_new_type() {
+    let defaults: [(XdrTypeName, DecodedValue); 12] = [
+        (
+            XdrTypeName::ConfigSettingEntry,
+            DecodedValue::ConfigSettingEntry(ConfigSettingEntry::default()),
+        ),
+        (
+            XdrTypeName::TtlEntry,
+            DecodedValue::TtlEntry(TtlEntry::default()),
+        ),
+        (
+            XdrTypeName::AccountEntry,
+            DecodedValue::AccountEntry(AccountEntry::default()),
+        ),
+        (
+            XdrTypeName::TrustLineEntry,
+            DecodedValue::TrustLineEntry(TrustLineEntry::default()),
+        ),
+        (
+            XdrTypeName::OfferEntry,
+            DecodedValue::OfferEntry(OfferEntry::default()),
+        ),
+        (
+            XdrTypeName::DataEntry,
+            DecodedValue::DataEntry(DataEntry::default()),
+        ),
+        (
+            XdrTypeName::ClaimableBalanceEntry,
+            DecodedValue::ClaimableBalanceEntry(ClaimableBalanceEntry::default()),
+        ),
+        (
+            XdrTypeName::LiquidityPoolEntry,
+            DecodedValue::LiquidityPoolEntry(LiquidityPoolEntry::default()),
+        ),
+        (XdrTypeName::Asset, DecodedValue::Asset(Asset::default())),
+        (
+            XdrTypeName::MuxedAccount,
+            DecodedValue::MuxedAccount(MuxedAccount::default()),
+        ),
+        (
+            XdrTypeName::SignerKey,
+            DecodedValue::SignerKey(SignerKey::default()),
+        ),
+        (
+            XdrTypeName::LedgerKey,
+            DecodedValue::LedgerKey(Box::default()),
+        ),
+    ];
+
+    let corrupt_discriminant = STANDARD.encode([0xff_u8; 32]);
+    for (type_name, default) in &defaults {
+        for input in [
+            "not-valid-base64-xdr!!!".to_string(),
+            String::new(),
+            "AAAA".to_string(),
+            corrupt_discriminant.clone(),
+        ] {
+            assert!(
+                decode(*type_name, &input).is_err(),
+                "{type_name} must reject {input:?}"
+            );
+        }
+
+        let encoded = encode(default).expect("default encodes");
+        let bytes = STANDARD.decode(&encoded).expect("base64");
+        let truncated = STANDARD.encode(&bytes[..bytes.len() / 2]);
+        assert!(
+            decode(*type_name, &truncated).is_err(),
+            "{type_name} must reject a truncated payload"
+        );
+
+        let mut trailing = bytes;
+        trailing.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(
+            decode(*type_name, &STANDARD.encode(&trailing)).is_err(),
+            "{type_name} must reject trailing bytes"
+        );
+    }
+}
+
+fn test_context() -> ExecutionContext {
+    ExecutionContext {
+        protocol: ProtocolVersion(28),
+        project: ProjectContext {
+            root: ".".into(),
+            name: "test".into(),
+            project_type: ProjectType::Unknown,
+            capabilities: vec![],
+        },
+        network: NetworkContext {
+            name: NetworkName::Testnet,
+            rpc_url: "https://example.invalid".into(),
+            passphrase: "Test SDF Network ; September 2015".into(),
+            observed_protocol: None,
+        },
+        fixtures: FixtureStore::default(),
+        git: GitContext::default(),
+        cache: CacheStore::new(std::env::temp_dir().join("canary-xdr-new-types-cache")),
+        options: RunOptions::default(),
+    }
+}
+
+/// The fixture runner must accept the new type names for the `roundtrip`
+/// and `decode-json-equals` assertions (#930's acceptance criteria), which
+/// is the path fixture files actually take.
+#[test]
+fn fixture_runner_roundtrip_and_decode_json_equals_for_the_new_types() {
+    let cases: Vec<(XdrTypeName, DecodedValue)> = vec![
+        (
+            XdrTypeName::ConfigSettingEntry,
+            DecodedValue::ConfigSettingEntry(ConfigSettingEntry::ContractDataKeySizeBytes(1234)),
+        ),
+        (
+            XdrTypeName::TtlEntry,
+            DecodedValue::TtlEntry(TtlEntry {
+                key_hash: Hash([7; 32]),
+                live_until_ledger_seq: 9_876_543,
+            }),
+        ),
+        (
+            XdrTypeName::AccountEntry,
+            DecodedValue::AccountEntry(AccountEntry {
+                balance: 10_000,
+                ..AccountEntry::default()
+            }),
+        ),
+        (
+            XdrTypeName::LiquidityPoolEntry,
+            DecodedValue::LiquidityPoolEntry(LiquidityPoolEntry::default()),
+        ),
+        (XdrTypeName::Asset, DecodedValue::Asset(Asset::Native)),
+        (
+            XdrTypeName::SignerKey,
+            DecodedValue::SignerKey(SignerKey::HashX(Uint256([5; 32]))),
+        ),
+    ];
+
+    for (index, (type_name, value)) in cases.iter().enumerate() {
+        let base64 = encode(value).expect("encodes");
+        assert!(!value.to_json().unwrap().to_string().is_empty());
+
+        let roundtrip_body = format!(
+            "id = \"p28-xdr-new-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"new type roundtrip\"\ntype = \"{type_name}\"\nkind = \"roundtrip\"\nvalue_base64 = \"{base64}\"\n"
+        );
+        let fixture = XdrFixture::from_loaded(
+            &parse_fixture_str(&roundtrip_body, Path::new("test.toml")).unwrap(),
+        )
+        .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(
+            result.status,
+            Status::Pass,
+            "{type_name} roundtrip: {result:?}"
+        );
+
+        let json_text = serde_json::to_string_pretty(&value.to_json().unwrap()).unwrap();
+        let json_body = format!(
+            "id = \"p28-xdr-new-json-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"new type json\"\ntype = \"{type_name}\"\nkind = \"decode-json-equals\"\nvalue_base64 = \"{base64}\"\nexpected_json = '''\n{json_text}\n'''\n"
+        );
+        let fixture = XdrFixture::from_loaded(
+            &parse_fixture_str(&json_body, Path::new("test.toml")).unwrap(),
+        )
+        .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(
+            result.status,
+            Status::Pass,
+            "{type_name} decode-json-equals: {result:?}"
+        );
+    }
+}

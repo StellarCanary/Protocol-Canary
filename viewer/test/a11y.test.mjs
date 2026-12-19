@@ -386,6 +386,121 @@ test("an invalid report hides the findings view and keeps the reading order", as
   assert.equal(stub.byId("facts").hidden, true);
 });
 
+/* --- schema version warning outside the result section (issue #950) --- */
+
+test("an unsupported schema warning stays visible when the result section is hidden", async () => {
+  const stub = dom();
+  await loadReport(stub, JSON.stringify(report({ schemaVersion: 2 })));
+
+  assert.equal(stub.byId("result").hidden, true, "the stale result section is hidden");
+  assert.equal(stub.byId("schema-version-warning").hidden, false, "the warning stays visible");
+  assert.match(
+    stub.byId("schema-version-warning").textContent,
+    /Unsupported report schema version 2/,
+  );
+
+  // Loading a valid v1 report clears the banner again.
+  await loaded(stub, {});
+  assert.equal(stub.byId("schema-version-warning").hidden, true);
+  assert.equal(stub.byId("schema-version-warning").textContent, "");
+  assert.equal(stub.byId("result").hidden, false);
+});
+
+/* --- status filter controls (issue #951) --- */
+
+test("status filters are labelled native buttons with pressed states", () => {
+  const html = read("index.html");
+  assert.match(
+    html,
+    /id="status-filters" class="status-filters" role="group" aria-label="Filter findings by status"/,
+  );
+  for (const key of ["all", "pass", "warning", "fail", "error"]) {
+    assert.match(
+      html,
+      new RegExp(
+        `<button id="status-${key}" type="button" aria-pressed="${key === "all"}" data-status="${key}">`,
+      ),
+      "status-" + key + " must be a button with aria-pressed",
+    );
+  }
+});
+
+test("a status filter combines with the surface tabs and search in the live count", async () => {
+  const stub = dom();
+  await loadReport(
+    stub,
+    JSON.stringify(report({
+      results: [
+        result({ testId: "rpc-warning", surface: "rpc", status: "warning", fixtureId: "rpc-warning", summary: "same text" }),
+        result({ testId: "rpc-fail", surface: "rpc", status: "fail", fixtureId: "rpc-fail", summary: "same text" }),
+        result({ testId: "xdr-pass", surface: "xdr", status: "pass", fixtureId: "xdr-pass", summary: "other" }),
+      ],
+      skipped: [],
+    })),
+  );
+
+  stub.byId("search").value = "same text";
+  stub.byId("search").dispatch("input", {});
+  assert.equal(visibleCards(stub), 2);
+  assert.equal(stub.byId("attention-list").children.length, 2);
+
+  stub.byId("status-fail").dispatch("click", {});
+  assert.equal(stub.byId("status-fail").getAttribute("aria-pressed"), "true");
+  assert.equal(stub.byId("status-all").getAttribute("aria-pressed"), "false");
+  assert.equal(visibleCards(stub), 1);
+  assert.equal(stub.byId("attention-heading").textContent, "Attention Required (1)");
+  assert.equal(
+    stub.byId("search-status").textContent,
+    '1 of 3 results match "same text" with status fail.',
+  );
+  assert.equal(stub.byId("attention-list").children[0].children[2].textContent, "rpc-fail");
+
+  // The surface tab still narrows the same status filter.
+  stub.byId("tab-xdr").dispatch("click", {});
+  assert.equal(visibleCards(stub), 0);
+  assert.equal(stub.byId("findings-empty").hidden, false);
+  assert.equal(
+    stub.byId("findings-empty").textContent,
+    'No results match "same text" with status fail.',
+  );
+
+  // Loading another report resets surface, status, query and the pressed state.
+  await loaded(stub, {});
+  assert.equal(stub.byId("status-all").getAttribute("aria-pressed"), "true");
+  assert.equal(stub.byId("status-fail").getAttribute("aria-pressed"), "false");
+  assert.equal(stub.byId("tab-all").getAttribute("aria-selected"), "true");
+  assert.equal(stub.byId("search").value, "");
+  assert.equal(stub.byId("search-status").textContent, "Showing all 4 results. 1 of 1 skipped fixtures shown.");
+});
+
+test("every status filter isolates its own findings and hides skipped fixtures", async () => {
+  const stub = dom();
+  await loadReport(
+    stub,
+    JSON.stringify(report({
+      results: [
+        result({ testId: "p", surface: "xdr", status: "pass", fixtureId: "p" }),
+        result({ testId: "w", surface: "xdr", status: "warning", fixtureId: "w" }),
+        result({ testId: "f", surface: "xdr", status: "fail", fixtureId: "f" }),
+        result({ testId: "e", surface: "xdr", status: "error", fixtureId: "e" }),
+      ],
+      skipped: [{ fixtureId: "s1", surface: "xdr", reason: "not applicable" }],
+    })),
+  );
+
+  for (const [status, expected] of [["pass", 1], ["warning", 1], ["fail", 1], ["error", 1]]) {
+    stub.byId("status-" + status).dispatch("click", {});
+    assert.equal(visibleCards(stub), expected, status);
+    assert.equal(stub.byId("search-status").textContent, `1 of 4 results with status ${status}. 0 of 1 skipped fixtures shown.`);
+    assert.equal(stub.byId("skipped-section").hidden, true, "skipped fixtures carry no result status");
+  }
+
+  stub.byId("status-all").dispatch("click", {});
+  assert.equal(visibleCards(stub), 4);
+  assert.equal(stub.byId("skipped-section").hidden, false);
+  assert.equal(stub.byId("search-status").textContent, "Showing all 4 results. 1 of 1 skipped fixtures shown.");
+});
+
 /* --- the fixture detail dialog (E-086 / issue #462) --- */
 
 /* One CF-04 record, copied into the report the way CF-01 reserves. */
@@ -706,5 +821,119 @@ test("every colour pair satisfies WCAG AA in light and dark themes", () => {
       ratio(p.accent, p.bg) >= nonTextMinimum && ratio(p.accent, p.surface) >= nonTextMinimum,
       themeName + ": focus ring (--accent) is visible on both backgrounds",
     );
+  }
+});
+
+/* --- file pickers: keyboard activation and clearing --- */
+
+/* Pick `text` on one input; `read` stands in for a slow File.text(). */
+async function pickFile(stub, inputId, text, read = () => Promise.resolve(text)) {
+  stub.byId(inputId).files = [{ size: text.length, text: read }];
+  stub.byId(inputId).value = "picked.json";
+  stub.byId(inputId).dispatch("change", {});
+  await flush();
+}
+
+const CLEARABLE = [
+  ["inventory", "Clear fixture inventory"],
+  ["baseline", "Clear baseline report"],
+  ["current", "Clear current report"],
+];
+
+test("every file picker is a labelled native file input in the Tab order", () => {
+  const html = read("index.html");
+  for (const id of ["file", "inventory-file", "baseline-file", "current-file"]) {
+    const input = html.match(new RegExp(`<input id="${id}"[^>]*>`));
+    assert.ok(input, id + " exists");
+    assert.match(input[0], /type="file"/, id + " opens the chooser on Enter and Space");
+    assert.doesNotMatch(input[0], /tabindex|disabled|\bhidden\b/, id + " stays focusable");
+    assert.match(html, new RegExp(`<label for="${id}">`), id + " is labelled");
+  }
+});
+
+test("clear controls are named buttons, hidden until a file is picked", async () => {
+  const html = read("index.html");
+  assert.match(html, /id="inventory-status" aria-live="polite"/);
+  assert.match(html, /id="compare-status" aria-live="polite"/);
+  const stub = dom();
+  for (const [name, label] of CLEARABLE) {
+    assert.match(html, new RegExp(`<button id="${name}-clear" type="button" aria-label="${label}" hidden>`));
+    assert.equal(stub.byId(name + "-clear").hidden, true);
+    await pickFile(stub, name + "-file", "{not json");
+    assert.equal(stub.byId(name + "-clear").hidden, false, "a refused file can be cleared too");
+  }
+});
+
+test("the main dropzone loads a dropped report like the other pickers", async () => {
+  const stub = dom();
+  const text = JSON.stringify(report());
+  stub.byId("drop").dispatch("dragover", {});
+  assert.equal(stub.byId("drop").getAttribute("data-active"), "true");
+  stub.byId("drop").dispatch("drop", {
+    dataTransfer: { files: [{ size: text.length, text: () => Promise.resolve(text) }] },
+  });
+  await flush();
+  assert.equal(stub.byId("drop").getAttribute("data-active"), null);
+  assert.equal(visibleCards(stub), 4);
+});
+
+test("clearing the inventory unloads it, announces it and returns focus", async () => {
+  const stub = dom();
+  await loadReport(stub, JSON.stringify(verifiedReport()));
+  await pickFile(stub, "inventory-file", JSON.stringify(INVENTORY));
+
+  stub.byId("inventory-clear").dispatch("click", {});
+  assert.equal(stub.byId("inventory-status").textContent, "Fixture inventory cleared.");
+  assert.equal(stub.byId("inventory-file").value, "", "the same file can be picked again");
+  assert.equal(stub.byId("inventory-clear").hidden, true);
+  assert.deepEqual(stub.focusLog.slice(-1), ["inventory-file"]);
+
+  identityOf(stub, "attention").dispatch("click", {});
+  assert.ok(detailText(stub).includes("no fixture inventory loaded"));
+  assert.equal(visibleCards(stub), 4, "the report stays loaded");
+});
+
+test("clearing one comparison side removes the comparison and keeps the other", async () => {
+  for (const [name, other, notice] of [
+    ["baseline", "current", "Baseline report cleared."],
+    ["current", "baseline", "Current report cleared."],
+  ]) {
+    const stub = dom();
+    await pickFile(stub, "baseline-file", JSON.stringify(report()));
+    await pickFile(stub, "current-file", JSON.stringify(report()));
+    assert.equal(stub.byId("compare-result").hidden, false);
+
+    stub.byId(name + "-clear").dispatch("click", {});
+    const status = stub.byId("compare-status").textContent;
+    assert.ok(status.startsWith(notice), status);
+    assert.match(status, new RegExp(name + ": no file loaded yet\\.", "i"));
+    assert.match(status, new RegExp(other + ": loaded\\.", "i"));
+    assert.equal(stub.byId("compare-result").hidden, true);
+    assert.equal(stub.byId("compare-body").children.length, 0);
+    assert.equal(stub.byId(name + "-file").value, "");
+    assert.equal(stub.byId(name + "-clear").hidden, true);
+    assert.equal(stub.byId(other + "-clear").hidden, false);
+    assert.deepEqual(stub.focusLog.slice(-1), [name + "-file"]);
+  }
+});
+
+test("a read that finishes after Clear does not bring the file back", async () => {
+  for (const [name] of CLEARABLE) {
+    const stub = dom();
+    const text = JSON.stringify(name === "inventory" ? INVENTORY : report());
+    for (const settle of ["resolve", "reject"]) {
+      let finish;
+      const pending = new Promise((resolve, reject) => {
+        finish = settle === "resolve" ? () => resolve(text) : () => reject(new Error("gone"));
+      });
+      await pickFile(stub, name + "-file", text, () => pending);
+      stub.byId(name + "-clear").dispatch("click", {});
+      const statusId = name === "inventory" ? "inventory-status" : "compare-status";
+      const cleared = stub.byId(statusId).textContent;
+      finish();
+      await flush();
+      assert.equal(stub.byId(statusId).textContent, cleared, name + " " + settle);
+      assert.equal(stub.byId(name + "-clear").hidden, true);
+    }
   }
 });

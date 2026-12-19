@@ -277,8 +277,9 @@ impl Comparison {
     /// The deterministic JSON text: pretty-printed, no timestamps, no
     /// paths, entries sorted by `(surface, id)` in UTF-8 byte order.
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self)
-            .unwrap_or_else(|e| format!("{{\"error\": \"failed to serialize comparison: {e}\"}}"))
+        serde_json::to_string_pretty(self).expect(
+            "Comparison always serializes: it holds only strings, numbers, booleans and unit enums",
+        )
     }
 }
 
@@ -825,6 +826,266 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plain.entries[0].source_changed, None);
+    }
+
+    fn cached(mut report: ReportInput) -> ReportInput {
+        for result in &mut report.results {
+            result.source = ResultSource::Cache;
+        }
+        report
+    }
+
+    #[test]
+    fn two_cached_results_with_the_same_source_report_source_changed_false() {
+        let cmp = compare(
+            &cached(one("a", Status::Pass)),
+            &cached(one("a", Status::Pass)),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(cmp.entries[0].source_changed, Some(false));
+        let value: serde_json::Value = serde_json::from_str(&cmp.to_json()).unwrap();
+        assert_eq!(value["entries"][0]["sourceChanged"], false);
+    }
+
+    #[test]
+    fn a_cached_baseline_against_a_live_current_reports_source_changed_true() {
+        let cmp = compare(
+            &cached(one("a", Status::Pass)),
+            &one("a", Status::Pass),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(cmp.entries[0].source_changed, Some(true));
+    }
+
+    #[test]
+    fn source_changed_is_omitted_from_json_when_neither_side_was_cached() {
+        let cmp = compare(
+            &one("a", Status::Pass),
+            &one("a", Status::Pass),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&cmp.to_json()).unwrap();
+        assert!(value["entries"][0].get("sourceChanged").is_none());
+    }
+
+    #[test]
+    fn warnings_are_failures_makes_pass_to_warning_a_regression_through_compare() {
+        let strict = compare(
+            &one("a", Status::Pass),
+            &one("a", Status::Warning),
+            CompareOptions {
+                warnings_are_failures: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(strict.entries[0].classification, Classification::Degraded);
+        assert!(strict.entries[0].regression);
+        assert_eq!(strict.summary.regressed, 1);
+        assert_eq!(strict.verdict, Verdict::Regression);
+
+        let lenient = compare(
+            &one("a", Status::Pass),
+            &one("a", Status::Warning),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(lenient.entries[0].classification, Classification::Degraded);
+        assert!(!lenient.entries[0].regression);
+        assert_eq!(lenient.summary.regressed, 0);
+        assert_eq!(lenient.verdict, Verdict::NoChange);
+    }
+
+    #[test]
+    fn warnings_are_failures_does_not_change_other_transitions() {
+        let options = CompareOptions {
+            warnings_are_failures: true,
+        };
+        let improved =
+            compare(&one("a", Status::Warning), &one("a", Status::Pass), options).unwrap();
+        assert!(!improved.entries[0].regression);
+        assert_eq!(improved.verdict, Verdict::Improved);
+        let unchanged = compare(
+            &one("a", Status::Warning),
+            &one("a", Status::Warning),
+            options,
+        )
+        .unwrap();
+        assert!(!unchanged.entries[0].regression);
+        assert_eq!(unchanged.verdict, Verdict::NoChange);
+    }
+
+    fn skip(id: &str, surface: Surface) -> SkipSummary {
+        SkipSummary {
+            fixture_id: id.into(),
+            surface,
+            reason: "r".into(),
+            code: canary_core::SkipCode::Unknown,
+        }
+    }
+
+    #[test]
+    fn duplicate_result_identities_are_rejected_and_name_the_side_surface_and_id() {
+        let dup = report(
+            vec![
+                result("a", Surface::Rpc, Status::Pass),
+                result("a", Surface::Rpc, Status::Fail),
+            ],
+            Vec::new(),
+        );
+        let err = compare(&dup, &one("a", Status::Pass), CompareOptions::default()).unwrap_err();
+        match &err {
+            Ineligible::DuplicateIdentity { side, surface, id } => {
+                assert_eq!(*side, Side::Baseline);
+                assert_eq!(surface, "rpc");
+                assert_eq!(id, "a");
+            }
+            other => panic!("expected DuplicateIdentity, got {other:?}"),
+        }
+        assert!(err.to_string().contains("baseline"), "{err}");
+        assert!(err.to_string().contains("rpc"), "{err}");
+    }
+
+    #[test]
+    fn a_result_and_a_skip_with_the_same_identity_collide() {
+        let both = report(
+            vec![result("a", Surface::Rpc, Status::Pass)],
+            vec![skip("a", Surface::Rpc)],
+        );
+        let err = compare(&one("a", Status::Pass), &both, CompareOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                Ineligible::DuplicateIdentity { side: Side::Current, surface, id }
+                    if surface == "rpc" && id == "a"
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn two_skips_with_the_same_identity_collide() {
+        let twice = report(
+            Vec::new(),
+            vec![skip("a", Surface::Xdr), skip("a", Surface::Xdr)],
+        );
+        let err = compare(&twice, &twice, CompareOptions::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            Ineligible::DuplicateIdentity {
+                side: Side::Baseline,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_skip_on_another_surface_is_not_a_collision() {
+        let mixed = report(
+            vec![result("a", Surface::Rpc, Status::Pass)],
+            vec![skip("a", Surface::Xdr)],
+        );
+        let cmp = compare(&mixed, &mixed, CompareOptions::default()).unwrap();
+        assert_eq!(cmp.entries.len(), 2);
+    }
+
+    #[test]
+    fn a_result_without_a_fixture_id_is_identified_by_its_test_id() {
+        let mut no_fixture = one("ignored", Status::Pass);
+        no_fixture.results[0].fixture_id = None;
+        no_fixture.results[0].test_id = "rpc-test-1".into();
+        let cmp = compare(&no_fixture, &no_fixture, CompareOptions::default()).unwrap();
+        assert_eq!(cmp.entries.len(), 1);
+        assert_eq!(cmp.entries[0].id, "rpc-test-1");
+        assert_eq!(cmp.entries[0].classification, Classification::Unchanged);
+    }
+
+    #[test]
+    fn the_test_id_fallback_matches_a_fixture_id_of_the_same_value() {
+        let mut no_fixture = one("ignored", Status::Pass);
+        no_fixture.results[0].fixture_id = None;
+        no_fixture.results[0].test_id = "shared".into();
+        let cmp = compare(
+            &no_fixture,
+            &one("shared", Status::Fail),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(cmp.entries.len(), 1);
+        assert_eq!(cmp.entries[0].classification, Classification::Regressed);
+    }
+
+    #[test]
+    fn two_results_without_fixture_ids_and_the_same_test_id_collide() {
+        let mut dup = report(
+            vec![
+                result("x", Surface::Rpc, Status::Pass),
+                result("y", Surface::Rpc, Status::Pass),
+            ],
+            Vec::new(),
+        );
+        for r in &mut dup.results {
+            r.fixture_id = None;
+            r.test_id = "same".into();
+        }
+        let err = compare(&dup, &dup, CompareOptions::default()).unwrap_err();
+        assert!(
+            matches!(&err, Ineligible::DuplicateIdentity { id, .. } if id == "same"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn different_target_protocols_are_not_comparable() {
+        let mut current = one("a", Status::Pass);
+        current.target_protocol = ProtocolVersion(29);
+        let err =
+            compare(&one("a", Status::Pass), &current, CompareOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Ineligible::TargetProtocolDiffers {
+                    baseline: 28,
+                    current: 29
+                }
+            ),
+            "{err:?}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("28") && text.contains("29"), "{text}");
+    }
+
+    #[test]
+    fn the_protocol_check_runs_before_the_duplicate_check() {
+        let dup = report(
+            vec![
+                result("a", Surface::Rpc, Status::Pass),
+                result("a", Surface::Rpc, Status::Pass),
+            ],
+            Vec::new(),
+        );
+        let mut current = one("a", Status::Pass);
+        current.target_protocol = ProtocolVersion(29);
+        let err = compare(&dup, &current, CompareOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, Ineligible::TargetProtocolDiffers { .. }),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn comparison_to_json_renders_the_diff_version_document() {
+        let cmp = compare(
+            &one("a", Status::Pass),
+            &one("a", Status::Pass),
+            CompareOptions::default(),
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&cmp.to_json()).unwrap();
+        assert_eq!(value["diffVersion"], DIFF_VERSION);
+        assert!(value.get("error").is_none());
     }
 
     #[test]

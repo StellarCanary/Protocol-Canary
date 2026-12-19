@@ -13,6 +13,7 @@ Arguments:
 
 Options:
       --format <FORMAT>  Output format to render the stored report as [default: markdown] [possible values: terminal, json, markdown]
+      --output <PATH>    Also write the rendered report to this path (atomically)
   -h, --help             Print help
 ```
 
@@ -21,6 +22,11 @@ This is a pure re-render: it parses the exact shape documented in
 in the requested format — it never re-runs a check or makes a network
 call. Note the default output format here is `markdown`, unlike `check`'s
 default of `terminal`.
+
+`--output <PATH>` writes the same rendered bytes to a file as well as
+printing them to stdout. The write is atomic: the bytes go to a `.tmp`
+sibling that is renamed over the destination, so a failed write never
+leaves a truncated report behind. An unwritable path exits `2`.
 
 ## Example
 

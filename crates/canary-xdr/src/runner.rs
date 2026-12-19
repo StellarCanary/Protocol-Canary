@@ -569,26 +569,37 @@ mod tests {
         assert!(matches!(err, XdrError::InvalidFixtureBody { .. }));
     }
 
-    /// `LiquidityPoolEntry` is a real XDR type name — just not one of the
-    /// ones this tool supports. The rejection must surface through fixture
-    /// parsing with `XdrTypeName::from_str`'s supported-types list intact,
-    /// so a fixture author can self-correct from the error alone.
+    /// `Transaction` is a real XDR type name — just not one of the ones this
+    /// tool supports. The rejection must surface through fixture parsing
+    /// with `XdrTypeName::from_str`'s supported-types list intact, so a
+    /// fixture author can self-correct from the error alone.
     #[test]
     fn rejects_a_well_formed_but_unsupported_xdr_type_name_and_lists_the_supported_ones() {
-        let body =
-            "type = \"LiquidityPoolEntry\"\nkind = \"decode-success\"\nvalue_base64 = \"AAAA\"\n";
+        let body = "type = \"Transaction\"\nkind = \"decode-success\"\nvalue_base64 = \"AAAA\"\n";
         let err = XdrFixture::from_loaded(&loaded_fixture("p28-xdr-10", body)).unwrap_err();
         match err {
             XdrError::InvalidFixtureBody { reason, .. } => {
-                assert!(reason.contains("LiquidityPoolEntry"), "reason: {reason}");
+                assert!(reason.contains("Transaction"), "reason: {reason}");
                 for supported in [
                     "StellarValue",
                     "ContractExecutable",
                     "ScVal",
                     "TransactionEnvelope",
                     "LedgerEntry",
+                    "LedgerKey",
                     "LedgerHeader",
                     "LedgerCloseMeta",
+                    "ConfigSettingEntry",
+                    "TtlEntry",
+                    "AccountEntry",
+                    "TrustLineEntry",
+                    "OfferEntry",
+                    "DataEntry",
+                    "ClaimableBalanceEntry",
+                    "LiquidityPoolEntry",
+                    "Asset",
+                    "MuxedAccount",
+                    "SignerKey",
                 ] {
                     assert!(
                         reason.contains(supported),

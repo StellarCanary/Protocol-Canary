@@ -1,4 +1,4 @@
-//! Source-checkout and archive registry paths for `fixture-pack verify`.
+//! Source-checkout and release-archive registry paths for `fixture-pack verify`.
 
 mod support;
 
@@ -94,6 +94,21 @@ fn verifies_the_existing_root_registry_path_used_by_release_archives() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("Fixture pack verification passed"));
+}
+
+#[test]
+fn an_archive_path_is_rejected_as_a_configuration_error() {
+    let (temp, _pack, registry_bytes) = prepared_pack();
+    let archive_path = temp.path.join("fixture-pack.tar.gz");
+    std::fs::write(&archive_path, b"not a directory").unwrap();
+    let registry_path = temp.path.join("generated-registry.json");
+    std::fs::write(&registry_path, registry_bytes).unwrap();
+
+    let output = verify_with_registry(&temp, &archive_path, &registry_path);
+    let diagnostic = stderr(&output);
+
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert!(diagnostic.contains("is not a directory"), "{diagnostic}");
 }
 
 #[test]

@@ -8,20 +8,26 @@ the two stored files.
 ```text
 Compare two stored JSON reports and render the diff (CF-05)
 
-Usage: stellar-canary diff <CURRENT_REPORT> <BASELINE_REPORT>
+Usage: stellar-canary diff [OPTIONS] <CURRENT_REPORT> <BASELINE_REPORT>
 
 Arguments:
   <CURRENT_REPORT>  Path to the current report (produced by `stellar-canary check --json`)
   <BASELINE_REPORT> Path to the baseline report to compare the current report against
 
 Options:
-  -h, --help  Print help
+      --output <PATH>  Also write the diff JSON to this path (atomically)
+  -h, --help           Print help
 ```
 
 Note the argument order: **current first, baseline second**. The diff
 answers "what changed since the baseline", so `pass -> fail` (a
 regression) is what you get when a test passed in the baseline and fails
 now.
+
+`--output <PATH>` writes the same `diffVersion: 1` JSON to a file as well
+as printing it to stdout. The write is atomic: the bytes go to a `.tmp`
+sibling that is renamed over the destination, so a failed write never
+leaves a truncated file behind. An unwritable path exits `2`.
 
 ## Exit codes (CF-05)
 

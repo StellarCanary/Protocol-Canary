@@ -15,8 +15,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::manifest::{
-    parse_cargo_manifest, parse_npm_workspace_patterns, parse_pnpm_workspace_patterns,
-    parse_workspace_package_json_dependencies, NpmWorkspaceParseError, PnpmWorkspaceParseError,
+    parse_cargo_dependencies, parse_npm_workspace_patterns_from_value,
+    parse_pnpm_workspace_patterns, parse_workspace_package_json_dependencies,
+    project_manifest_from_deps, ManifestDep, NpmWorkspaceParseError, PnpmWorkspaceParseError,
     ProjectManifest,
 };
 
@@ -121,20 +122,61 @@ impl WorkspaceScan {
     }
 }
 
+/// Crate-internal workspace member retaining the parsed [`ManifestDep`] entries
+/// so `detect_details` can emit capability evidence without re-reading or
+/// re-parsing each member manifest.
+pub(crate) struct DetailedWorkspaceMember {
+    pub(crate) path: String,
+    pub(crate) manifest: ProjectManifest,
+    pub(crate) dependencies: Vec<ManifestDep>,
+}
+
+/// Crate-internal counterpart to [`WorkspaceScan`] carrying per-section
+/// dependency details for each discovered member.
+#[derive(Default)]
+pub(crate) struct DetailedWorkspaceScan {
+    pub(crate) members: Vec<DetailedWorkspaceMember>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+impl DetailedWorkspaceScan {
+    fn into_workspace_scan(self) -> WorkspaceScan {
+        WorkspaceScan {
+            members: self
+                .members
+                .into_iter()
+                .map(|member| WorkspaceMember {
+                    path: member.path,
+                    manifest: member.manifest,
+                })
+                .collect(),
+            diagnostics: self.diagnostics,
+        }
+    }
+}
+
 /// Discovers the members of the Cargo workspace rooted at `root`.
 ///
 /// Returns an empty scan, with no diagnostic, when `root` has no
 /// `Cargo.toml` or its manifest has no `[workspace]` table with `members`.
 pub fn scan_cargo_workspace(root: &Path) -> WorkspaceScan {
-    let mut scan = WorkspaceScan::default();
     let manifest_path = root.join("Cargo.toml");
     let Ok(text) = read_limited(&manifest_path) else {
-        return scan;
+        return WorkspaceScan::default();
     };
-    let Some(value) = text.and_then(|t| toml::from_str::<toml::Value>(&t).ok()) else {
-        return scan;
-    };
-    let Some(workspace) = value.get("workspace") else {
+    let value = text.and_then(|t| toml::from_str::<toml::Value>(&t).ok());
+    scan_cargo_workspace_detailed_from_value(root, value.as_ref()).into_workspace_scan()
+}
+
+/// Scans a Cargo workspace using an already-parsed root `Cargo.toml` value so
+/// callers that already read and parsed the root manifest do not repeat that
+/// work.
+pub(crate) fn scan_cargo_workspace_detailed_from_value(
+    root: &Path,
+    value: Option<&toml::Value>,
+) -> DetailedWorkspaceScan {
+    let mut scan = DetailedWorkspaceScan::default();
+    let Some(workspace) = value.and_then(|v| v.get("workspace")) else {
         return scan;
     };
     let patterns = string_list(workspace.get("members"));
@@ -182,16 +224,20 @@ pub fn scan_cargo_workspace(root: &Path) -> WorkspaceScan {
 
 /// Discovers pnpm workspace members from `pnpm-workspace.yaml` using CF-07 bounds.
 pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
-    scan_pnpm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS)
+    let mut discovered = BTreeSet::new();
+    scan_pnpm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS, &mut discovered)
+        .into_workspace_scan()
 }
 
 /// Scans `pnpm-workspace.yaml` at `root`, reading at most `member_limit`
-/// member manifests.
+/// member manifests and preserving parsed per-section dependency entries.
 ///
 /// This is the limit-aware form used by detection to split the shared
-/// [`MAX_WORKSPACE_MEMBERS`] budget across Cargo, pnpm and npm scans.
+/// [`MAX_WORKSPACE_MEMBERS`] budget across Cargo, pnpm and npm scans while
+/// avoiding duplicate scanning of JS workspace members also matched by
+/// `package.json` `workspaces`.
 /// `member_limit` caps only how many of the discovered member directories get
-/// their `package.json` read and appended to [`WorkspaceScan::members`]:
+/// their `package.json` read and appended to [`DetailedWorkspaceScan::members`]:
 /// patterns are still expanded, and the other CF-07 scan bounds still apply.
 /// Passing `0` therefore reads no member manifests (but can still report
 /// diagnostics about the root manifest and patterns).
@@ -201,13 +247,17 @@ pub fn scan_pnpm_workspace(root: &Path) -> WorkspaceScan {
 /// root-relative path. When there are more than `member_limit` candidates,
 /// the first `member_limit` are read and one
 /// [`DiagnosticCode::ScanBoundReached`] is appended to
-/// [`WorkspaceScan::diagnostics`] saying how many were found and that the
+/// [`DetailedWorkspaceScan::diagnostics`] saying how many were found and that the
 /// rest were not scanned. Truncation is reported only through that
 /// diagnostic; there is no separate truncated flag. Other diagnostics (for
 /// example symlinks, unreadable or oversized manifests, unsupported syntax
-/// and exhausted scan budgets) are returned in the same [`WorkspaceScan`].
-pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -> WorkspaceScan {
-    let mut scan = WorkspaceScan::default();
+/// and exhausted scan budgets) are returned in the same [`DetailedWorkspaceScan`].
+pub(crate) fn scan_pnpm_workspace_detailed_with_limit(
+    root: &Path,
+    member_limit: usize,
+    discovered: &mut BTreeSet<String>,
+) -> DetailedWorkspaceScan {
+    let mut scan = DetailedWorkspaceScan::default();
     let manifest_path = root.join("pnpm-workspace.yaml");
     let metadata = match std::fs::symlink_metadata(&manifest_path) {
         Ok(metadata) => metadata,
@@ -296,6 +346,7 @@ pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -
         }
     }
     included.retain(|member| !excluded.contains(member));
+    discovered.extend(included.iter().cloned());
     let total = included.len();
     for member in included.into_iter().take(member_limit) {
         read_package_member(root, &member, &mut scan);
@@ -316,36 +367,26 @@ pub(crate) fn scan_pnpm_workspace_with_limit(root: &Path, member_limit: usize) -
 ///
 /// The `workspaces` field may be an array of glob strings or an object with
 /// a `packages` array; anything else is reported as [`DiagnosticCode::UnsupportedSyntax`].
-/// npm defines no exclusion syntax, so negation-free patterns are the whole
-/// vocabulary. A root without `package.json`, or without a `workspaces`
-/// field, is an empty scan rather than an error — like the other scanners.
+/// `!`-prefixed patterns exclude matching members (Yarn/Bun monorepos), the
+/// same way pnpm workspace patterns do; an empty `!` pattern is reported as
+/// [`DiagnosticCode::UnsupportedSyntax`]. A root without `package.json`, or
+/// without a `workspaces` field, is an empty scan rather than an error — like
+/// the other scanners.
 pub fn scan_npm_workspace(root: &Path) -> WorkspaceScan {
-    scan_npm_workspace_with_limit(root, MAX_WORKSPACE_MEMBERS)
+    let already_discovered = BTreeSet::new();
+    scan_npm_workspace_detailed_with_limit(root, MAX_WORKSPACE_MEMBERS, &already_discovered)
+        .into_workspace_scan()
 }
 
 /// Scans the root `package.json` `workspaces` field at `root`, reading at
-/// most `member_limit` member manifests.
-///
-/// This is the npm counterpart of [`scan_pnpm_workspace_with_limit`] and uses
-/// the same limit semantics: detection passes it the remainder of the shared
-/// [`MAX_WORKSPACE_MEMBERS`] budget after the Cargo and pnpm scans. Patterns
-/// are expanded first; `member_limit` caps only how many discovered member
-/// directories have their `package.json` read into
-/// [`WorkspaceScan::members`], in root-relative path order. A limit of `0`
-/// reads no member manifests, while diagnostics about the root manifest and
-/// patterns are still collected.
-///
-/// If more than `member_limit` members are discovered, the first
-/// `member_limit` are read and a single
-/// [`DiagnosticCode::ScanBoundReached`] is added to
-/// [`WorkspaceScan::diagnostics`] with the limit and total found; the
-/// unread members are not otherwise represented in the returned
-/// [`WorkspaceScan`]. Other diagnostics (symlinks, unreadable or oversized
-/// manifests, unsupported `workspaces` shapes, exhausted scan budgets) are
-/// returned alongside it. npm has no exclusion syntax, so every pattern
-/// contributes candidates.
-pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) -> WorkspaceScan {
-    let mut scan = WorkspaceScan::default();
+/// most `member_limit` member manifests and skipping any member paths in
+/// `already_discovered`.
+fn scan_npm_workspace_detailed_with_limit(
+    root: &Path,
+    member_limit: usize,
+    already_discovered: &BTreeSet<String>,
+) -> DetailedWorkspaceScan {
+    let mut scan = DetailedWorkspaceScan::default();
     let manifest_path = root.join("package.json");
     let metadata = match std::fs::symlink_metadata(&manifest_path) {
         Ok(metadata) => metadata,
@@ -381,9 +422,9 @@ pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) ->
             return scan;
         }
     };
-    let patterns = match parse_npm_workspace_patterns(&raw) {
-        Ok(patterns) => patterns,
-        Err(NpmWorkspaceParseError::InvalidJson) => {
+    let value: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(_) => {
             push(
                 &mut scan.diagnostics,
                 DiagnosticCode::ManifestUnparseable,
@@ -391,6 +432,28 @@ pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) ->
             );
             return scan;
         }
+    };
+    scan_npm_workspace_detailed_from_value(root, member_limit, &value, already_discovered)
+}
+
+/// Scans npm workspace members from an already-parsed root `package.json`
+/// [`serde_json::Value`], reading at most `member_limit` member manifests,
+/// skipping any member paths in `already_discovered` (such as members already
+/// scanned from `pnpm-workspace.yaml`), and preserving parsed per-section
+/// dependency entries.
+///
+/// This is the npm counterpart of [`scan_pnpm_workspace_detailed_with_limit`]
+/// and uses the same limit semantics: detection passes it the remainder of the
+/// shared [`MAX_WORKSPACE_MEMBERS`] budget after the Cargo and pnpm scans.
+pub(crate) fn scan_npm_workspace_detailed_from_value(
+    root: &Path,
+    member_limit: usize,
+    value: &serde_json::Value,
+    already_discovered: &BTreeSet<String>,
+) -> DetailedWorkspaceScan {
+    let mut scan = DetailedWorkspaceScan::default();
+    let patterns = match parse_npm_workspace_patterns_from_value(value) {
+        Ok(patterns) => patterns,
         Err(NpmWorkspaceParseError::Unsupported) => {
             push(
                 &mut scan.diagnostics,
@@ -399,25 +462,51 @@ pub(crate) fn scan_npm_workspace_with_limit(root: &Path, member_limit: usize) ->
             );
             return scan;
         }
+        #[cfg(test)]
+        Err(NpmWorkspaceParseError::InvalidJson) => unreachable!(
+            "parse_npm_workspace_patterns_from_value receives an already-parsed JSON value"
+        ),
     };
     if patterns.is_empty() {
         return scan;
     }
 
     let mut budget = Budget::default();
-    let mut found = BTreeSet::new();
+    let mut included = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
     for pattern in &patterns {
-        expand_pattern(
-            root,
-            pattern,
-            &mut found,
-            &mut scan.diagnostics,
-            &mut budget,
-            true,
-        );
+        if let Some(pattern) = pattern.strip_prefix('!') {
+            if pattern.is_empty() {
+                push(
+                    &mut scan.diagnostics,
+                    DiagnosticCode::UnsupportedSyntax,
+                    "npm workspace exclusion pattern cannot be empty",
+                );
+                continue;
+            }
+            expand_pattern(
+                root,
+                pattern,
+                &mut excluded,
+                &mut scan.diagnostics,
+                &mut budget,
+                false,
+            );
+        } else {
+            expand_pattern(
+                root,
+                pattern,
+                &mut included,
+                &mut scan.diagnostics,
+                &mut budget,
+                true,
+            );
+        }
     }
-    let total = found.len();
-    for member in found.into_iter().take(member_limit) {
+    included.retain(|member| !excluded.contains(member));
+    included.retain(|member| !already_discovered.contains(member));
+    let total = included.len();
+    for member in included.into_iter().take(member_limit) {
         read_package_member(root, &member, &mut scan);
     }
     if total > member_limit {
@@ -472,28 +561,42 @@ fn has_wildcard(segment: &str) -> bool {
 }
 
 /// Matches one path segment against a pattern of literals, `*` and `?`.
+///
+/// Works on UTF-8 byte offsets into the two string slices, so each call
+/// makes no heap allocation and `?` still matches exactly one Unicode
+/// scalar value.
 fn match_segment(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
     let (mut p, mut t) = (0usize, 0usize);
-    let (mut star, mut mark) = (None, 0usize);
+    // Byte offset just after the last `*` in the pattern, and the byte
+    // offset in `text` from which that `*` started matching.
+    let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) && pattern[p] != '*' {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some(p);
-            mark = t;
-            p += 1;
-        } else if let Some(s) = star {
-            p = s + 1;
-            mark += 1;
-            t = mark;
-        } else {
-            return false;
+        let text_char = text[t..].chars().next().expect("t is a char boundary");
+        match pattern[p..].chars().next() {
+            Some('*') => {
+                star = Some((p + 1, t));
+                p += 1;
+            }
+            Some(pattern_char) if pattern_char == '?' || pattern_char == text_char => {
+                p += pattern_char.len_utf8();
+                t += text_char.len_utf8();
+            }
+            _ => match star {
+                Some((star_pattern, star_text)) => {
+                    let skipped = text[star_text..]
+                        .chars()
+                        .next()
+                        .expect("star_text <= t < text.len()");
+                    let next_text = star_text + skipped.len_utf8();
+                    star = Some((star_pattern, next_text));
+                    p = star_pattern;
+                    t = next_text;
+                }
+                None => return false,
+            },
         }
     }
-    while p < pattern.len() && pattern[p] == '*' {
+    while p < pattern.len() && pattern[p..].starts_with('*') {
         p += 1;
     }
     p == pattern.len()
@@ -701,7 +804,7 @@ fn read_limited(path: &Path) -> Result<Option<String>, std::io::Error> {
     std::fs::read_to_string(path).map(Some)
 }
 
-fn read_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
+fn read_member(root: &Path, member: &str, scan: &mut DetailedWorkspaceScan) {
     let manifest_relative = format!("{member}/Cargo.toml");
     let manifest_path = to_path(root, &manifest_relative);
     match read_limited(&manifest_path) {
@@ -715,11 +818,15 @@ fn read_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
             DiagnosticCode::ManifestTooLarge,
             format!("{manifest_relative} is larger than {MAX_MANIFEST_BYTES} bytes"),
         ),
-        Ok(Some(text)) => match parse_cargo_manifest(&text) {
-            Some(manifest) => scan.members.push(WorkspaceMember {
-                path: member.to_string(),
-                manifest,
-            }),
+        Ok(Some(text)) => match parse_cargo_dependencies(&text) {
+            Some(dependencies) => {
+                let manifest = project_manifest_from_deps(&dependencies, manifest_relative);
+                scan.members.push(DetailedWorkspaceMember {
+                    path: member.to_string(),
+                    manifest,
+                    dependencies,
+                })
+            }
             None => push(
                 &mut scan.diagnostics,
                 DiagnosticCode::ManifestUnparseable,
@@ -729,7 +836,7 @@ fn read_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
     }
 }
 
-fn read_package_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
+fn read_package_member(root: &Path, member: &str, scan: &mut DetailedWorkspaceScan) {
     let manifest_relative = format!("{member}/package.json");
     let manifest_path = to_path(root, &manifest_relative);
     match read_limited(&manifest_path) {
@@ -745,15 +852,11 @@ fn read_package_member(root: &Path, member: &str, scan: &mut WorkspaceScan) {
         ),
         Ok(Some(text)) => match parse_workspace_package_json_dependencies(&text) {
             Some(dependencies) => {
-                let mut dependency_names: Vec<String> = dependencies
-                    .into_iter()
-                    .map(|dependency| dependency.name)
-                    .collect();
-                dependency_names.sort();
-                dependency_names.dedup();
-                scan.members.push(WorkspaceMember {
+                let manifest = project_manifest_from_deps(&dependencies, manifest_relative);
+                scan.members.push(DetailedWorkspaceMember {
                     path: member.to_string(),
-                    manifest: ProjectManifest { dependency_names },
+                    manifest,
+                    dependencies,
                 });
             }
             None => push(
@@ -805,6 +908,7 @@ mod tests {
 
     #[test]
     fn npm_json_parser_accepts_both_workspaces_spellings() {
+        use crate::manifest::parse_npm_workspace_patterns;
         assert_eq!(
             parse_npm_workspace_patterns(r#"{"workspaces": ["packages/*", "apps/*"]}"#),
             Ok(vec!["packages/*".to_string(), "apps/*".to_string()])

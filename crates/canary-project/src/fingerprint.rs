@@ -29,6 +29,7 @@
 //! bytes; the kinds appear in the order shown. The fingerprint is
 //! `sha256:` followed by the lowercase hex SHA-256 of that text.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use canary_core::{Capability, ProjectType};
@@ -45,7 +46,7 @@ pub const FINGERPRINT_VERSION: u32 = 1;
 ///
 /// A unit test pins this value so a detector change cannot ship without
 /// touching the fingerprint.
-pub const DETECTOR_REVISION: u64 = 1;
+pub const DETECTOR_REVISION: u64 = 2;
 
 /// The first line of the digest input, fixing the construction version.
 const HEADER: &str = "canary-project-fingerprint/1";
@@ -58,9 +59,16 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// length only and marked `-` in the digest input.
 const MAX_HASHED_ARTIFACT_BYTES: u64 = 1024 * 1024;
 
-/// The manifests the detector reads at the project root (CA-04 unit
-/// CA-04-A; later CF-07 tiers add more as they land).
-const MANIFEST_NAMES: &[&str] = &["Cargo.toml", "package.json"];
+/// The fixed-name manifests the detector reads at the project root
+/// (CA-04 unit CA-04-A). `requirements*.txt` files and workspace member
+/// manifests are discovered separately by [`manifest_paths`].
+const MANIFEST_NAMES: &[&str] = &[
+    "Cargo.toml",
+    "package.json",
+    "go.mod",
+    "pyproject.toml",
+    "pnpm-workspace.yaml",
+];
 
 /// One computed project fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,42 +170,8 @@ fn scan_inputs(root: &Path) -> ScannedInputs {
         ..ScannedInputs::default()
     };
 
-    for name in MANIFEST_NAMES {
-        let path = root.join(name);
-        match std::fs::symlink_metadata(&path) {
-            // Not present: nothing was read, so nothing is recorded.
-            Err(_) => {}
-            Ok(meta) if meta.file_type().is_symlink() => {
-                // Never followed, recorded as unreadable (CA-04 section 3).
-                inputs.unreadable.push(RankedLine::new(
-                    (*name).to_string(),
-                    format!("unreadable symlink {name}"),
-                ));
-            }
-            Ok(meta) if meta.len() > MAX_MANIFEST_BYTES => {
-                inputs.unreadable.push(RankedLine::new(
-                    (*name).to_string(),
-                    format!("unreadable too-large {name}"),
-                ));
-            }
-            Ok(meta) if meta.is_file() => match std::fs::read(&path) {
-                Ok(bytes) => inputs.manifests.push(RankedLine::new(
-                    (*name).to_string(),
-                    format!("manifest {} {} {name}", sha256_hex(&bytes), bytes.len()),
-                )),
-                Err(_) => inputs.unreadable.push(RankedLine::new(
-                    (*name).to_string(),
-                    format!("unreadable unreadable {name}"),
-                )),
-            },
-            // A directory (or other non-file) where a manifest is
-            // expected: the detector reads nothing, and there are no
-            // bytes to normalize.
-            Ok(_) => inputs.unreadable.push(RankedLine::new(
-                (*name).to_string(),
-                format!("unreadable not-a-file {name}"),
-            )),
-        }
+    for relative in manifest_paths(root) {
+        record_manifest(root, &relative, &mut inputs);
     }
 
     for artifact in crate::detector::find_wasm_artifacts(root) {
@@ -238,6 +212,72 @@ fn scan_inputs(root: &Path) -> ScannedInputs {
         kind.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     }
     inputs
+}
+
+/// Every manifest path the detector inspects, relative to `root` and
+/// `/`-separated: the fixed-name root manifests, `requirements*.txt` files,
+/// and the member manifests read by the Cargo, pnpm and npm workspace scans.
+fn manifest_paths(root: &Path) -> Vec<String> {
+    let mut paths: BTreeSet<String> = MANIFEST_NAMES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+
+    let mut diagnostics = Vec::new();
+    for relative in crate::detector::find_requirements_manifest_paths(root, &mut diagnostics) {
+        paths.insert(relative);
+    }
+
+    for member in crate::workspace::scan_cargo_workspace(root).members {
+        paths.insert(format!("{}/Cargo.toml", member.path));
+    }
+    for member in crate::workspace::scan_pnpm_workspace(root).members {
+        paths.insert(format!("{}/package.json", member.path));
+    }
+    for member in crate::workspace::scan_npm_workspace(root).members {
+        paths.insert(format!("{}/package.json", member.path));
+    }
+
+    paths.into_iter().collect()
+}
+
+/// Records one manifest path as a `manifest` or `unreadable` input line.
+fn record_manifest(root: &Path, relative: &str, inputs: &mut ScannedInputs) {
+    let path = root.join(relative);
+    match std::fs::symlink_metadata(&path) {
+        // Not present: nothing was read, so nothing is recorded.
+        Err(_) => {}
+        Ok(meta) if meta.file_type().is_symlink() => {
+            // Never followed, recorded as unreadable (CA-04 section 3).
+            inputs.unreadable.push(RankedLine::new(
+                relative.to_string(),
+                format!("unreadable symlink {relative}"),
+            ));
+        }
+        Ok(meta) if meta.len() > MAX_MANIFEST_BYTES => {
+            inputs.unreadable.push(RankedLine::new(
+                relative.to_string(),
+                format!("unreadable too-large {relative}"),
+            ));
+        }
+        Ok(meta) if meta.is_file() => match std::fs::read(&path) {
+            Ok(bytes) => inputs.manifests.push(RankedLine::new(
+                relative.to_string(),
+                format!("manifest {} {} {relative}", sha256_hex(&bytes), bytes.len()),
+            )),
+            Err(_) => inputs.unreadable.push(RankedLine::new(
+                relative.to_string(),
+                format!("unreadable unreadable {relative}"),
+            )),
+        },
+        // A directory (or other non-file) where a manifest is
+        // expected: the detector reads nothing, and there are no
+        // bytes to normalize.
+        Ok(_) => inputs.unreadable.push(RankedLine::new(
+            relative.to_string(),
+            format!("unreadable not-a-file {relative}"),
+        )),
+    }
 }
 
 /// Renders `path` relative to `root`, using `/` on every platform, or
@@ -303,13 +343,16 @@ fn digest_input(
 /// `canary_core::sha256_hex`, which length-prefixes its parts for a
 /// different construction).
 fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push(HEX[(byte >> 4) as usize] as char);
+        hex.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    hex
 }
 
 /// The kebab-case capability names CA-02/CA-04 use in their documents.
@@ -332,7 +375,7 @@ mod tests {
         // A detector change that could alter detection must bump this
         // constant (and therefore every fingerprint); this test forces
         // the change to be deliberate.
-        assert_eq!(DETECTOR_REVISION, 1);
+        assert_eq!(DETECTOR_REVISION, 2);
         assert_eq!(FINGERPRINT_VERSION, 1);
     }
 
@@ -383,5 +426,149 @@ mod tests {
         let fingerprint = compute_fingerprint(&dir.path, ProjectType::Unknown, &[], None);
         assert_eq!(fingerprint.inputs(), 0);
         assert!(fingerprint.digest().starts_with("sha256:"));
+    }
+
+    #[test]
+    fn sha256_hex_returns_lowercase_hex() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn an_oversized_manifest_is_recorded_too_large() {
+        let dir = crate::test_support::temp_dir("fingerprint-oversized-manifest");
+        std::fs::write(
+            dir.path.join("Cargo.toml"),
+            vec![b'x'; (MAX_MANIFEST_BYTES + 1) as usize],
+        )
+        .unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.manifests.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(inputs.unreadable[0].line, "unreadable too-large Cargo.toml");
+    }
+
+    #[test]
+    fn a_non_file_manifest_is_recorded_not_a_file() {
+        let dir = crate::test_support::temp_dir("fingerprint-non-file-manifest");
+        std::fs::create_dir_all(dir.path.join("Cargo.toml")).unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.manifests.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(
+            inputs.unreadable[0].line,
+            "unreadable not-a-file Cargo.toml"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_manifest_is_recorded_unreadable() {
+        let target = crate::test_support::temp_dir("fingerprint-manifest-target");
+        std::fs::write(target.path.join("Cargo.toml"), "[package]\n").unwrap();
+        let dir = crate::test_support::temp_dir("fingerprint-symlink-manifest");
+        std::os::unix::fs::symlink(target.path.join("Cargo.toml"), dir.path.join("Cargo.toml"))
+            .unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.manifests.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(inputs.unreadable[0].line, "unreadable symlink Cargo.toml");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_manifest_is_recorded_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::temp_dir("fingerprint-unreadable-manifest");
+        let path = dir.path.join("Cargo.toml");
+        std::fs::write(&path, "[package]\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root can read a mode-000 file; there is no unreadable branch to
+        // observe in that environment.
+        if std::fs::read(&path).is_ok() {
+            return;
+        }
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.manifests.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(
+            inputs.unreadable[0].line,
+            "unreadable unreadable Cargo.toml"
+        );
+    }
+
+    #[test]
+    fn an_oversized_wasm_artifact_is_recorded_by_length_only() {
+        let dir = crate::test_support::temp_dir("fingerprint-oversized-wasm");
+        let bytes = vec![0u8; (MAX_HASHED_ARTIFACT_BYTES + 1) as usize];
+        std::fs::write(dir.path.join("contract.wasm"), &bytes).unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert_eq!(inputs.artifacts.len(), 1);
+        assert_eq!(
+            inputs.artifacts[0].line,
+            format!("artifact - {} contract.wasm", bytes.len())
+        );
+        assert!(inputs.unreadable.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_wasm_artifact_is_recorded_unreadable() {
+        let dir = crate::test_support::temp_dir("fingerprint-symlink-wasm");
+        std::fs::write(dir.path.join("real.bin"), b"\0asm").unwrap();
+        std::os::unix::fs::symlink(dir.path.join("real.bin"), dir.path.join("contract.wasm"))
+            .unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.artifacts.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(
+            inputs.unreadable[0].line,
+            "unreadable symlink contract.wasm"
+        );
+    }
+
+    #[test]
+    fn a_wasm_artifact_that_cannot_be_read_is_recorded_unreadable() {
+        let dir = crate::test_support::temp_dir("fingerprint-unreadable-wasm");
+        std::fs::create_dir_all(
+            dir.path
+                .join("target/wasm32-unknown-unknown/release/contract.wasm"),
+        )
+        .unwrap();
+
+        let inputs = scan_inputs(&dir.path);
+        assert!(inputs.artifacts.is_empty());
+        assert_eq!(inputs.unreadable.len(), 1);
+        assert_eq!(
+            inputs.unreadable[0].line,
+            "unreadable unreadable target/wasm32-unknown-unknown/release/contract.wasm"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_path_is_counted_in_the_digest_input() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = crate::test_support::temp_dir("fingerprint-non-utf8");
+        let odd_name = OsString::from_vec(vec![0xFF, b'.', b'w', b'a', b's', b'm']);
+        if std::fs::write(dir.path.join(&odd_name), b"\0asm").is_err() {
+            return;
+        }
+
+        let inputs = scan_inputs(&dir.path);
+        assert_eq!(inputs.non_utf8_paths, 1);
+        let lines = digest_input(inputs, ProjectType::Unknown, &[], None, DETECTOR_REVISION);
+        assert!(lines.iter().any(|line| line == "non-utf8-path 1"));
     }
 }

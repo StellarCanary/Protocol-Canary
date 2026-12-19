@@ -220,36 +220,36 @@ fn npm_workspace_object_form_expands_the_packages_key() {
     );
 }
 
-/// npm defines no exclusion syntax: negation is the whole vocabulary *not*
-/// supported, so `!x` is an unsupported-syntax diagnostic and the rest of the
-/// workspace still scans (the scan never silently turns "nothing found").
+/// `package.json` workspaces support `!` exclusion patterns (Yarn/Bun
+/// monorepos): a negated pattern removes matching members.
 #[test]
-fn npm_workspace_negation_shaped_patterns_are_reported_as_unsupported() {
+fn npm_workspace_exclusion_patterns_remove_members() {
     let dir = Scratch::new("npm-negate");
-    // Only a negated pattern: nothing can match, and the syntax is not npm's.
-    dir.npm_root(r#"["!packages/ignored"]"#);
-    dir.npm_member("packages/ignored", &[], &[]);
-
-    let scan = scan_npm_workspace(dir.path());
-    // `!packages/ignored` is treated as a literal relative path (npm has no
-    // negation), so the scan reports the missing directory instead of
-    // pretending the pattern matched.
-    assert!(scan.members.is_empty(), "{scan:?}");
-    assert_eq!(codes(&scan), vec!["workspace-member-missing"]);
-
-    // With a real member next to it both effects show: the real member is
-    // scanned and the negated-shape pattern is reported.
-    let dir = Scratch::new("npm-negate-and-real");
     dir.npm_root(r#"["packages/*", "!packages/ignored"]"#);
     dir.npm_member("packages/real", &[], &[]);
     dir.npm_member("packages/ignored", &[], &[]);
 
     let scan = scan_npm_workspace(dir.path());
-    assert_eq!(
-        member_paths(&scan),
-        vec!["packages/ignored", "packages/real"]
-    );
-    assert_eq!(codes(&scan), vec!["workspace-member-missing"]);
+    assert_eq!(member_paths(&scan), vec!["packages/real"]);
+    assert!(scan.diagnostics.is_empty(), "{scan:?}");
+
+    // A lone negation excludes from nothing: nothing is included.
+    let dir = Scratch::new("npm-negate-only");
+    dir.npm_root(r#"["!packages/ignored"]"#);
+    dir.npm_member("packages/ignored", &[], &[]);
+
+    let scan = scan_npm_workspace(dir.path());
+    assert!(scan.members.is_empty(), "{scan:?}");
+    assert!(scan.diagnostics.is_empty(), "{scan:?}");
+
+    // An empty `!` pattern is unsupported syntax, not a silent no-op.
+    let dir = Scratch::new("npm-negate-empty");
+    dir.npm_root(r#"["packages/*", "!"]"#);
+    dir.npm_member("packages/real", &[], &[]);
+
+    let scan = scan_npm_workspace(dir.path());
+    assert_eq!(member_paths(&scan), vec!["packages/real"]);
+    assert_eq!(codes(&scan), vec!["unsupported-syntax"]);
 }
 
 /// A root `package.json` that is not valid JSON surfaces as

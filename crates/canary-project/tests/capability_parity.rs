@@ -186,6 +186,7 @@ fn every_capability_variant_maps_to_an_approved_tag() {
 fn detector_only_emits_declared_capabilities() {
     let signals = DetectionSignals {
         manifests: vec![ProjectManifest {
+            source_file: "Cargo.toml".to_string(),
             dependency_names: vec![
                 "soroban-sdk".to_string(),
                 "stellar-sdk".to_string(),

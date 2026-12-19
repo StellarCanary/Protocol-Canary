@@ -240,3 +240,99 @@ fn a_read_only_output_directory_is_a_clean_configuration_error() {
         "a permission error must be reported, never unwrapped into a panic; stderr: {err}"
     );
 }
+
+// -- `check --offline --quiet`: one status line per outcome ----------------
+
+#[test]
+fn quiet_offline_prints_only_pass_and_exits_zero_for_a_passing_fixture() {
+    let dir = passing_offline_project("check-quiet-pass");
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim_end(), "Status: PASS");
+}
+
+#[test]
+fn quiet_offline_prints_not_ready_and_exits_one_for_a_failing_fixture() {
+    let dir = TempProject::new("check-quiet-fail");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write(
+        "fixtures/p28-xdr-1.toml",
+        &xdr_fixture("p28-xdr-1", DECODE_FAILURE_BASE64),
+    );
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim_end(), "Status: NOT READY");
+}
+
+/// `--offline` cannot reach `Status::Error` (an unusable XDR fixture is
+/// rejected while loading, exit 4, before any status line exists), so the
+/// `ERROR` arm is driven by an RPC fixture against a port nothing listens on.
+#[test]
+fn quiet_prints_error_when_a_fixture_cannot_be_executed() {
+    let dir = TempProject::new("check-quiet-error");
+    dir.write(
+        ".stellar-canary.toml",
+        "version = 1\nprotocol = 28\n\n[tests]\nxdr = false\nrpc = true\nsoroban = false\n",
+    );
+    dir.write(
+        "fixtures/p28-rpc-1.toml",
+        "id = \"p28-rpc-1\"\nprotocol = 28\nsurface = \"rpc\"\ncategory = \"test\"\ndescription = \"test\"\nmethod = \"get-network\"\n\n[[assert]]\nkind = \"field-exists\"\nfield = \"passphrase\"\n",
+    );
+
+    let output = run_in(
+        &dir.path,
+        &["check", "--quiet", "--rpc-url", "http://127.0.0.1:1"],
+    );
+
+    assert_eq!(
+        stdout(&output).trim_end(),
+        "Status: ERROR",
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+}
+
+#[test]
+fn quiet_offline_rejects_an_unsupported_xdr_type_before_printing_any_status() {
+    let dir = TempProject::new("check-quiet-bad-fixture");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write(
+        "fixtures/p28-xdr-1.toml",
+        &xdr_fixture("p28-xdr-1", VALID_STELLAR_VALUE_BASE64)
+            .replace("StellarValue", "NoSuchXdrType"),
+    );
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    assert!(
+        stdout(&output).trim().is_empty(),
+        "no status line for a run that never started: {}",
+        stdout(&output)
+    );
+    assert!(stderr(&output).contains("unsupported XDR type name"));
+}
+
+#[test]
+fn quiet_offline_with_a_pass_and_a_fail_reports_not_ready() {
+    let dir = TempProject::new("check-quiet-mixed");
+    dir.write(".stellar-canary.toml", OFFLINE_CONFIG);
+    dir.write(
+        "fixtures/p28-xdr-good.toml",
+        &xdr_fixture("p28-xdr-good", VALID_STELLAR_VALUE_BASE64),
+    );
+    dir.write(
+        "fixtures/p28-xdr-bad.toml",
+        &xdr_fixture("p28-xdr-bad", DECODE_FAILURE_BASE64),
+    );
+
+    let output = run_in(&dir.path, &["check", "--offline", "--quiet"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim_end(), "Status: NOT READY");
+}

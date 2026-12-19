@@ -107,6 +107,144 @@ fn detected_capabilities_change_the_digest() {
     );
 }
 
+/// CA-04: `go.mod` is a detector-inspected manifest, so changing it must
+/// invalidate the fingerprint.
+#[test]
+fn modifying_go_mod_changes_the_digest() {
+    let project = TempDir::new();
+    std::fs::write(
+        project.0.join("go.mod"),
+        "module example.com/app\n\ngo 1.22\n\nrequire github.com/stellar/go v0.0.0\n",
+    )
+    .unwrap();
+    let before = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    std::fs::write(
+        project.0.join("go.mod"),
+        "module example.com/app\n\ngo 1.22\n\nrequire github.com/stellar/go v0.0.1\n",
+    )
+    .unwrap();
+    let after = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    assert_ne!(before.digest(), after.digest());
+    assert_eq!(before.inputs(), 1);
+    assert_eq!(after.inputs(), 1);
+}
+
+/// CA-04: `pyproject.toml` is a detector-inspected manifest.
+#[test]
+fn modifying_pyproject_toml_changes_the_digest() {
+    let project = TempDir::new();
+    std::fs::write(
+        project.0.join("pyproject.toml"),
+        "[project]\nname = \"app\"\ndependencies = [\"stellar-sdk==12\"]\n",
+    )
+    .unwrap();
+    let before = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    std::fs::write(
+        project.0.join("pyproject.toml"),
+        "[project]\nname = \"app\"\ndependencies = [\"stellar-sdk==13\"]\n",
+    )
+    .unwrap();
+    let after = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    assert_ne!(before.digest(), after.digest());
+    assert_eq!(before.inputs(), 1);
+    assert_eq!(after.inputs(), 1);
+}
+
+/// CA-04: root `requirements*.txt` files and `requirements/*.txt` files are
+/// detector-inspected manifests.
+#[test]
+fn modifying_requirements_files_changes_the_digest() {
+    let project = TempDir::new();
+    std::fs::write(project.0.join("requirements.txt"), "stellar-sdk==12.0.0\n").unwrap();
+    std::fs::create_dir_all(project.0.join("requirements")).unwrap();
+    std::fs::write(project.0.join("requirements/dev.txt"), "pytest==8.0.0\n").unwrap();
+    let before = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_eq!(before.inputs(), 2);
+
+    std::fs::write(project.0.join("requirements.txt"), "stellar-sdk==13.0.0\n").unwrap();
+    let after_root = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_ne!(before.digest(), after_root.digest());
+
+    std::fs::write(project.0.join("requirements/dev.txt"), "pytest==8.1.0\n").unwrap();
+    let after_dev = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_ne!(before.digest(), after_dev.digest());
+}
+
+/// CA-04: `pnpm-workspace.yaml` is a detector-inspected workspace manifest.
+#[test]
+fn modifying_pnpm_workspace_manifest_changes_the_digest() {
+    let project = TempDir::new();
+    std::fs::write(
+        project.0.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n",
+    )
+    .unwrap();
+    let before = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    std::fs::write(
+        project.0.join("pnpm-workspace.yaml"),
+        "packages:\n  - 'packages/*'\n  - '!packages/ignored'\n",
+    )
+    .unwrap();
+    let after = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+
+    assert_ne!(before.digest(), after.digest());
+    assert_eq!(before.inputs(), 1);
+    assert_eq!(after.inputs(), 1);
+}
+
+/// CA-04: workspace member manifests read by the Cargo, npm and pnpm scans
+/// are part of the digest.
+#[test]
+fn modifying_workspace_member_manifests_changes_the_digest() {
+    let project = TempDir::new();
+    std::fs::write(
+        project.0.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.0.join("package.json"),
+        r#"{"workspaces":["packages/*"]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.0.join("crates/token")).unwrap();
+    std::fs::write(
+        project.0.join("crates/token/Cargo.toml"),
+        "[package]\nname = \"token\"\n\n[dependencies]\nsoroban-sdk = \"22\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.0.join("packages/web")).unwrap();
+    std::fs::write(
+        project.0.join("packages/web/package.json"),
+        r#"{"dependencies":{"@stellar/stellar-sdk":"^12"}}"#,
+    )
+    .unwrap();
+
+    let before = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_eq!(before.inputs(), 4);
+
+    std::fs::write(
+        project.0.join("crates/token/Cargo.toml"),
+        "[package]\nname = \"token\"\n\n[dependencies]\nsoroban-sdk = \"23\"\n",
+    )
+    .unwrap();
+    let after_cargo_member = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_ne!(before.digest(), after_cargo_member.digest());
+
+    std::fs::write(
+        project.0.join("packages/web/package.json"),
+        r#"{"dependencies":{"@stellar/stellar-sdk":"^13"}}"#,
+    )
+    .unwrap();
+    let after_npm_member = compute_fingerprint(&project.0, ProjectType::Unknown, &[], None);
+    assert_ne!(before.digest(), after_npm_member.digest());
+}
+
 /// CA-04 canonicalizes capability order: the same set in a different order
 /// produces the same digest.
 #[test]

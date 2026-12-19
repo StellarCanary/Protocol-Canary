@@ -34,11 +34,16 @@
 
   var currentReport = null;
   var currentSurface = "all";
+  var currentStatus = "all";
   var currentQuery = "";
+  var currentComparison = null;
   /* The optional CA-02 inventory (fixture category, description and
    * capabilities). It is a second file the user picks in this tab; it is
    * never fetched and never required for a report to be shown. */
   var currentInventory = null;
+  /* Counts inventory picks and clears, so a read that finishes late cannot
+   * bring back a file that was since cleared or replaced. */
+  var inventoryPick = 0;
 
   /* Readiness grouping of the results list (E-085): a passed check is
    * Ready, a warned or failed one needs Attention Required, and an
@@ -136,6 +141,10 @@
     return currentSurface === "all" || surface === currentSurface;
   }
 
+  function statusAllowed(status) {
+    return currentStatus === "all" || status === currentStatus;
+  }
+
   function idOfResult(result) {
     return result.fixtureId !== undefined && result.fixtureId !== null ? result.fixtureId : result.testId;
   }
@@ -162,6 +171,8 @@
 
   function showInvalid(reason) {
     currentReport = null;
+    el("schema-version-warning").hidden = true;
+    el("schema-version-warning").textContent = "";
     el("protocol-mismatch").hidden = true;
     el("protocol-mismatch").textContent = "";
     el("result").hidden = false;
@@ -240,16 +251,32 @@
   /* The live line above the list: what is being shown and why rows are
    * missing. Screen readers pick this up because it sits in the polite
    * live region; sighted users get the same numbers. */
+  function statusSuffix() {
+    return currentStatus === "all" ? "" : " with status " + currentStatus;
+  }
+
+  function emptyMessage() {
+    if (currentQuery !== "") {
+      return "No results match \"" + currentQuery + "\"" + statusSuffix() + ".";
+    }
+    if (currentStatus !== "all") {
+      return "No results with status " + currentStatus + ".";
+    }
+    return "No results in this view.";
+  }
+
   function setSearchStatus(matched, skippedMatched) {
     var skipped = currentReport && Array.isArray(currentReport.skipped)
       ? currentReport.skipped.length : 0;
     var text;
     if (currentQuery !== "") {
       text = matched === 0
-        ? "No results match \"" + currentQuery + "\"."
-        : matched + " of " + currentReport.results.length + " results match \"" + currentQuery + "\"."
+        ? "No results match \"" + currentQuery + "\"" + statusSuffix() + "."
+        : matched + " of " + currentReport.results.length + " results match \"" + currentQuery + "\"" + statusSuffix() + ".";
     } else if (matched === 0) {
-      text = "No results in this view.";
+      text = emptyMessage();
+    } else if (currentStatus !== "all") {
+      text = matched + " of " + currentReport.results.length + " results" + statusSuffix() + ".";
     } else {
       text = "Showing all " + matched + " results.";
     }
@@ -257,6 +284,32 @@
       text += " " + skippedMatched + " of " + skipped + " skipped fixtures shown.";
     }
     setText("search-status", text);
+  }
+
+  /* The results that pass the current surface, status and search filters,
+   * in report order. Both the findings panel and the export actions read
+   * the same selection, so what is downloaded is what is shown. */
+  function filteredResults() {
+    if (!currentReport) return [];
+    return currentReport.results.filter(function (result) {
+      if (!surfaceAllowed(result.surface)) return false;
+      if (!statusAllowed(result.status)) return false;
+      if (searchHidden(result.summary, idOfResult(result))) return false;
+      return true;
+    });
+  }
+
+  function syncStatusButtons() {
+    V.STATUS_FILTERS.forEach(function (key) {
+      var button = el("status-" + key);
+      if (button) button.setAttribute("aria-pressed", key === currentStatus ? "true" : "false");
+    });
+  }
+
+  function setStatusFilter(key) {
+    currentStatus = key;
+    syncStatusButtons();
+    renderFindings();
   }
 
   function renderFindings() {
@@ -273,22 +326,25 @@
       clearChildren(el(group.key + "-list"));
     });
 
-    currentReport.results.forEach(function (result) {
-      if (!surfaceAllowed(result.surface)) return;
-      if (searchHidden(result.summary, idOfResult(result))) return;
+    filteredResults().forEach(function (result) {
       matched++;
       var key = readinessOf(result.status);
       groupCount[key]++;
       el(key + "-list").appendChild(findingRow(result));
     });
 
+    /* Skipped fixtures carry no result status, so a specific status filter
+     * hides them with the rest of the non-matching evidence. */
     var skipped = Array.isArray(currentReport.skipped) ? currentReport.skipped : [];
-    skipped.forEach(function (skip) {
-      if (!surfaceAllowed(skip.surface)) return;
-      if (searchHidden(skip.reason, skip.surface + "/" + skip.fixtureId)) return;
-      skippedMatched++;
-      skippedList.appendChild(skippedRow(skip));
-    });
+    if (currentStatus === "all") {
+      skipped.forEach(function (skip) {
+        if (!surfaceAllowed(skip.surface)) return;
+        if (searchHidden(skip.reason, skip.surface + "/" + skip.fixtureId)) return;
+        skippedMatched++;
+        skippedList.appendChild(skippedRow(skip));
+      });
+    }
+    el("skipped-section").hidden = skipped.length === 0 || currentStatus !== "all";
 
     /* A group with no visible cards is hidden whole, so a search that
      * matches nothing shows the empty-state notice and no empty
@@ -301,9 +357,7 @@
 
     el("findings-empty").hidden = matched !== 0;
     if (matched === 0) {
-      el("findings-empty").textContent = currentQuery !== ""
-        ? "No results match \"" + currentQuery + "\"."
-        : "No results in this view.";
+      el("findings-empty").textContent = emptyMessage();
     }
     setSearchStatus(matched, skippedMatched);
   }
@@ -501,6 +555,8 @@
   }
 
   function loadInventory(file) {
+    var pick = ++inventoryPick;
+    el("inventory-clear").hidden = false;
     var problem = V.checkSize(file.size);
     if (problem) {
       currentInventory = null;
@@ -508,6 +564,7 @@
       return;
     }
     file.text().then(function (text) {
+      if (pick !== inventoryPick) return;
       var parsed = V.parseInventory(text);
       if (parsed.ok) {
         currentInventory = parsed.inventory;
@@ -520,6 +577,7 @@
         setInventoryStatus("Inventory not loaded: " + parsed.reason + ".");
       }
     }, function () {
+      if (pick !== inventoryPick) return;
       currentInventory = null;
       setInventoryStatus("Inventory not loaded: the file could not be read.");
     });
@@ -529,16 +587,58 @@
     setText("inventory-status", message);
   }
 
+  function hideSchemaVersionWarning() {
+    var banner = el("schema-version-warning");
+    banner.hidden = true;
+    banner.textContent = "";
+  }
+
+  /* Empties a file input, so picking the same file again fires `change`,
+   * and keeps keyboard focus next to the control that is about to hide. */
+  function resetPicker(inputId, buttonId) {
+    el(inputId).value = "";
+    el(inputId).focus();
+    el(buttonId).hidden = true;
+  }
+
+  function clearInventory() {
+    inventoryPick++;
+    currentInventory = null;
+    resetPicker("inventory-file", "inventory-clear");
+    setInventoryStatus("Fixture inventory cleared.");
+  }
+
   function resetView() {
     currentReport = null;
     currentQuery = "";
+    currentStatus = "all";
     el("search").value = "";
+    syncStatusButtons();
+    hideSchemaVersionWarning();
     setSelectedTab("all", false);
     el("search-status").textContent = "";
     el("findings-empty").hidden = true;
+    el("export-status").textContent = "";
     /* A detail dialog left open on a report that is being replaced would
      * otherwise keep showing facts that no longer belong to anything. */
     if (el("fixture-detail").open) el("fixture-detail").close();
+  }
+
+  /* Where the report came from: the Git checkout it ran in and the commit
+   * the tool was built from. Neither block is validated, so a row appears
+   * only for a non-empty string. */
+  function buildContextFacts(list, report) {
+    var git = report.git || {};
+    var run = report.run || {};
+    if (typeof git.branch === "string" && git.branch !== "") {
+      fact(list, "Git branch", git.branch);
+    }
+    if (typeof git.commit === "string" && git.commit !== "") {
+      fact(list, "Git commit", git.commit + (git.isDirty === true ? " (dirty)" : ""));
+    }
+    if (typeof run.toolBuildCommit === "string" && run.toolBuildCommit !== "") {
+      fact(list, "Build commit", run.toolBuildCommit);
+    }
   }
 
   function showReport(report) {
@@ -553,6 +653,7 @@
     }
     var network = report.network || null;
 
+    hideSchemaVersionWarning();
     el("result").hidden = false;
     el("result").setAttribute("data-state", report.status);
     /* After the result section is visible, so the alert region is announced. */
@@ -571,6 +672,7 @@
         (typeof network.observedProtocol === "number" ? ", observed protocol " + network.observedProtocol : ""));
     }
     fact(list, "Tool version", report.toolVersion);
+    buildContextFacts(list, report);
     fact(list, "Executed", String(counts.total));
     fact(list, "Passed", String(counts.passed));
     fact(list, "Warnings", String(counts.warnings));
@@ -623,8 +725,8 @@
    * reports; refusal is never replaced by a comparison that would label an
    * incomparable pair as compared. */
   var sides = {
-    baseline: { report: null, reason: null },
-    current: { report: null, reason: null },
+    baseline: { report: null, reason: null, pick: 0 },
+    current: { report: null, reason: null, pick: 0 },
   };
 
   function describeSide(name, slot) {
@@ -638,11 +740,14 @@
   }
 
   function hideComparisonPanels() {
+    currentComparison = null;
     el("compare-ineligible").hidden = true;
     el("compare-ineligible").textContent = "";
     el("compare-verdict").hidden = true;
     setText("compare-verdict", "");
     setText("compare-summary", "");
+    el("compare-export").hidden = true;
+    setText("compare-export-status", "");
     el("compare-table").hidden = true;
     clearChildren(el("compare-body"));
     el("compare-result").hidden = true;
@@ -658,8 +763,11 @@
   }
 
   function showComparison(comparison) {
+    currentComparison = comparison;
     el("compare-ineligible").hidden = true;
     el("compare-ineligible").textContent = "";
+    el("compare-export").hidden = false;
+    setText("compare-export-status", "");
     el("compare-result").hidden = false;
     el("compare-result").setAttribute("data-verdict", comparison.verdict);
 
@@ -726,15 +834,14 @@
     el("compare-table").hidden = false;
   }
 
-  function refreshComparison() {
+  function refreshComparison(notice) {
     var baseline = sides.baseline;
     var current = sides.current;
     // An unloaded or refused side keeps the old comparison visible but
     // never invents one: the state line says what is missing.
-    setText(
-      "compare-status",
-      [describeSide("Baseline", baseline), describeSide("Current", current)].join(" ")
-    );
+    var lines = [describeSide("Baseline", baseline), describeSide("Current", current)];
+    if (notice) lines.unshift(notice);
+    setText("compare-status", lines.join(" "));
     el("compare-status").hidden = false;
     if (baseline.report === null || current.report === null) {
       hideComparisonPanels();
@@ -750,6 +857,8 @@
 
   function loadSide(slotName, file) {
     var slot = sides[slotName];
+    var pick = ++slot.pick;
+    el(slotName + "-clear").hidden = false;
     var problem = V.checkSize(file.size);
     if (problem) {
       slot.report = null;
@@ -758,6 +867,7 @@
       return;
     }
     file.text().then(function (text) {
+      if (pick !== slot.pick) return;
       var parsed = V.parseReport(text);
       if (parsed.ok) {
         slot.report = parsed.report;
@@ -768,10 +878,20 @@
       }
       refreshComparison();
     }, function () {
+      if (pick !== slot.pick) return;
       slot.report = null;
       slot.reason = "the file could not be read";
       refreshComparison();
     });
+  }
+
+  function clearSide(slotName, notice) {
+    var slot = sides[slotName];
+    slot.pick++;
+    slot.report = null;
+    slot.reason = null;
+    resetPicker(slotName + "-file", slotName + "-clear");
+    refreshComparison(notice);
   }
 
   /* Shared drag-and-drop activation for one drop zone plus its input. */
@@ -857,6 +977,74 @@
     el("result").hidden = true;
   }
 
+  // ---------------------------------------------------------------
+  // Client-side exports (issue #952)
+  // ---------------------------------------------------------------
+
+  /* A download stays inside the tab: the Blob and its object URL are
+   * created locally, the anchor click saves the file, and the URL is
+   * revoked immediately. No request leaves the page, so the strict
+   * `connect-src 'none'` CSP stays intact. */
+  function downloadText(filename, mediaType, text) {
+    if (typeof self.Blob !== "function" || !self.URL || typeof self.URL.createObjectURL !== "function") {
+      return false;
+    }
+    var blob = new self.Blob([text], { type: mediaType });
+    var url = self.URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", filename);
+    if (document.body && typeof document.body.appendChild === "function") {
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } else {
+      link.click();
+    }
+    self.URL.revokeObjectURL(url);
+    return true;
+  }
+
+  function exportFindings(format) {
+    if (!currentReport) {
+      setText("export-status", "No report is loaded to export.");
+      return;
+    }
+    var results = filteredResults();
+    var filters = {
+      surface: currentSurface,
+      status: currentStatus,
+      query: currentQuery,
+    };
+    var filename = format === "json" ? "canary-findings.json" : "canary-findings.csv";
+    var mediaType = format === "json" ? "application/json" : "text/csv";
+    var text = format === "json"
+      ? V.exportFindingsJson(currentReport, filters, results)
+      : V.exportFindingsCsv(results);
+    if (!downloadText(filename, mediaType, text)) {
+      setText("export-status", "This browser cannot create downloads, so the export is not available.");
+      return;
+    }
+    setText("export-status", "Exported " + results.length + " filtered findings as " + format.toUpperCase() + ".");
+  }
+
+  function exportDiff(format) {
+    if (!currentComparison) {
+      setText("compare-export-status", "No comparison is available to export.");
+      return;
+    }
+    var filename = format === "json" ? "canary-comparison-diff.json" : "canary-comparison-diff.csv";
+    var mediaType = format === "json" ? "application/json" : "text/csv";
+    var text = format === "json"
+      ? V.exportDiffJson(currentComparison)
+      : V.exportDiffCsv(currentComparison);
+    if (!downloadText(filename, mediaType, text)) {
+      setText("compare-export-status", "This browser cannot create downloads, so the export is not available.");
+      return;
+    }
+    setText("compare-export-status", "Exported the comparison diff as " + format.toUpperCase() + ".");
+  }
+
   function init() {
     applyTheme(storedTheme());
     setSelectedTab("all", false);
@@ -872,9 +1060,31 @@
     });
     el("tabs").addEventListener("keydown", onTabKeydown);
 
+    V.STATUS_FILTERS.forEach(function (key) {
+      var button = el("status-" + key);
+      if (button) {
+        button.addEventListener("click", function () {
+          setStatusFilter(key);
+        });
+      }
+    });
+
     el("search").addEventListener("input", function () {
       currentQuery = el("search").value.toLowerCase();
       renderFindings();
+    });
+
+    el("export-findings-json").addEventListener("click", function () {
+      exportFindings("json");
+    });
+    el("export-findings-csv").addEventListener("click", function () {
+      exportFindings("csv");
+    });
+    el("export-diff-json").addEventListener("click", function () {
+      exportDiff("json");
+    });
+    el("export-diff-csv").addEventListener("click", function () {
+      exportDiff("csv");
     });
 
     var dialog = el("report-source");
@@ -900,29 +1110,7 @@
       if (event.target === fixtureDialog) fixtureDialog.close();
     });
 
-    var input = el("file");
-    input.addEventListener("change", function () {
-      if (input.files && input.files[0]) loadFile(input.files[0]);
-    });
-
-    var drop = el("drop");
-    ["dragenter", "dragover"].forEach(function (name) {
-      drop.addEventListener(name, function (event) {
-        event.preventDefault();
-        drop.setAttribute("data-active", "true");
-      });
-    });
-    ["dragleave", "drop"].forEach(function (name) {
-      drop.addEventListener(name, function (event) {
-        event.preventDefault();
-        drop.removeAttribute("data-active");
-      });
-    });
-    drop.addEventListener("drop", function (event) {
-      var files = event.dataTransfer && event.dataTransfer.files;
-      if (files && files[0]) loadFile(files[0]);
-    });
-
+    attachFilePicker(el("drop"), el("file"), loadFile);
     attachFilePicker(el("baseline-drop"), el("baseline-file"), function (file) {
       loadSide("baseline", file);
     });
@@ -930,6 +1118,14 @@
       loadSide("current", file);
     });
     attachFilePicker(el("inventory-drop"), el("inventory-file"), loadInventory);
+
+    el("inventory-clear").addEventListener("click", clearInventory);
+    el("baseline-clear").addEventListener("click", function () {
+      clearSide("baseline", "Baseline report cleared.");
+    });
+    el("current-clear").addEventListener("click", function () {
+      clearSide("current", "Current report cleared.");
+    });
   }
 
   init();

@@ -27,6 +27,10 @@ use canary_soroban::models::{parse_auth_results, SimulationAuthEntry};
 use canary_soroban::{DefaultSorobanRunner, SorobanFixture, SorobanRunner};
 use serde_json::{json, Value};
 use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract};
+use stellar_xdr::{
+    InvokeContractArgs, Limits, ScAddress, ScSymbol, ScVal, SorobanAuthorizationEntry,
+    SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, VecM, WriteXdr,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -197,6 +201,132 @@ fn a_response_without_results_yields_no_auth_entries() {
     assert!(parse_auth_results(&response.results).is_empty());
 }
 
+/// Builds a deterministic `SorobanAuthorizationEntry` with address
+/// credentials and a root contract invocation, then encodes it as base64
+/// XDR — the form Stellar RPC returns with its default `xdrFormat`.
+fn xdr_auth_entry(
+    seed: u8,
+    nonce: i64,
+    function_name: &str,
+    sub_invocation_count: usize,
+    signature: ScVal,
+) -> (String, String) {
+    let contract = contract_address(seed);
+    let address: ScAddress = contract.parse().expect("valid contract address");
+    let root_function = ScSymbol(function_name.try_into().expect("symbol"));
+    let sub_invocations = VecM::try_from(
+        (0..sub_invocation_count)
+            .map(|_| SorobanAuthorizedInvocation {
+                function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                    contract_address: address.clone(),
+                    function_name: root_function.clone(),
+                    args: VecM::default(),
+                }),
+                sub_invocations: VecM::default(),
+            })
+            .collect::<Vec<_>>(),
+    )
+    .expect("sub invocations");
+    let entry = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(stellar_xdr::SorobanAddressCredentials {
+            address,
+            nonce,
+            signature_expiration_ledger: 0,
+            signature,
+        }),
+        root_invocation: SorobanAuthorizedInvocation {
+            function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+                contract_address: contract.parse().expect("valid contract address"),
+                function_name: root_function,
+                args: VecM::default(),
+            }),
+            sub_invocations,
+        },
+    };
+    let encoded = entry
+        .to_xdr_base64(Limits::none())
+        .expect("entry encodes as base64 XDR");
+    (contract, encoded)
+}
+
+#[test]
+fn parses_base64_xdr_auth_entries_from_a_simulation_response() {
+    let (contract, encoded) = xdr_auth_entry(1, 42, "transfer", 2, ScVal::Void);
+    let body = simulation_body(Some(vec![json!(encoded)]));
+    let response: SimulationResponse =
+        serde_json::from_value(body["result"].clone()).expect("response must deserialize");
+
+    let entries = parse_auth_results(&response.results);
+    assert_eq!(
+        entries,
+        vec![SimulationAuthEntry {
+            address: Some(contract),
+            nonce: Some(42),
+            has_signature: false,
+            root_function_name: Some("transfer".to_string()),
+            sub_invocation_count: 2,
+        }]
+    );
+}
+
+#[test]
+fn base64_xdr_auth_entry_signature_presence_maps_to_has_signature() {
+    let (_, encoded) = xdr_auth_entry(1, 7, "hello", 0, ScVal::U32(1));
+    let body = simulation_body(Some(vec![json!(encoded)]));
+    let response: SimulationResponse =
+        serde_json::from_value(body["result"].clone()).expect("response must deserialize");
+
+    let entries = parse_auth_results(&response.results);
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].has_signature);
+}
+
+#[test]
+fn malformed_or_invalid_base64_auth_strings_degrade_to_absent_values() {
+    let body = simulation_body(Some(vec![
+        json!("not base64"),
+        json!("AAAA"),
+        json!(42),
+        json!(""),
+    ]));
+    let response: SimulationResponse =
+        serde_json::from_value(body["result"].clone()).expect("response must deserialize");
+
+    let entries = parse_auth_results(&response.results);
+    assert_eq!(entries.len(), 4);
+    for entry in entries {
+        assert_eq!(
+            entry,
+            SimulationAuthEntry {
+                address: None,
+                nonce: None,
+                has_signature: false,
+                root_function_name: None,
+                sub_invocation_count: 0,
+            }
+        );
+    }
+}
+
+#[test]
+fn base64_xdr_and_json_object_auth_entries_parse_together_in_order() {
+    let (contract, encoded) = xdr_auth_entry(3, 9, "mint", 1, ScVal::Void);
+    let object_address = contract_address(2);
+    let body = simulation_body(Some(vec![
+        json!(encoded),
+        auth_entry(Some(&object_address), Some("burn"), 0),
+    ]));
+    let response: SimulationResponse =
+        serde_json::from_value(body["result"].clone()).expect("response must deserialize");
+
+    let entries = parse_auth_results(&response.results);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].address.as_deref(), Some(contract.as_str()));
+    assert_eq!(entries[0].root_function_name.as_deref(), Some("mint"));
+    assert_eq!(entries[1].address.as_deref(), Some(object_address.as_str()));
+    assert_eq!(entries[1].root_function_name.as_deref(), Some("burn"));
+}
+
 // -- Evaluation: positive ---------------------------------------------------
 
 #[tokio::test]
@@ -221,6 +351,25 @@ async fn passes_when_every_required_auth_entry_is_satisfied() {
         result.summary
     );
     assert_eq!(result.details, None);
+}
+
+#[tokio::test]
+async fn passes_when_required_auth_is_reported_as_base64_xdr() {
+    let (address, encoded) = xdr_auth_entry(1, 42, "hello", 2, ScVal::Void);
+    let result = run(
+        simulation_body(Some(vec![json!(encoded)])),
+        &format!(
+            "kind = \"simulation-success\"\n\n[[expect.required_auth]]\naddress = \"{address}\"\nfunction_name = \"hello\"\nmin_sub_invocations = 2\n"
+        ),
+    )
+    .await;
+
+    assert_eq!(result.status, Status::Pass);
+    assert!(
+        result.summary.contains("required authorization"),
+        "{}",
+        result.summary
+    );
 }
 
 #[tokio::test]

@@ -23,6 +23,7 @@ Commands:
   help          Print this message or the help of the given subcommand(s)
 
 Options:
+      --no-color   Disable ANSI colour in terminal and error output
   -h, --help     Print help (see more with '--help')
   -V, --version  Print version
 ```
@@ -54,6 +55,17 @@ or `--output` is resolved against that directory, not against where the
 command was run.
 The engine never searches parent directories for a project root, so a
 manifest in a parent directory is never picked up.
+
+## Colour
+
+`--no-color` is a global flag: it may be given before or after the
+subcommand (`stellar-canary --no-color check` and
+`stellar-canary check --no-color` are the same) and disables ANSI
+colour sequences in terminal-format reports and error printing. A
+non-empty `NO_COLOR` environment variable has the same effect, per
+the convention at <https://no-color.org>; an empty `NO_COLOR` is
+ignored. Machine-readable formats (`--format json`, `markdown`,
+`junit`) are data and are never rewritten by either mechanism.
 
 Every command accepts `-h`/`--help` for the exact, current flag list. If
 this page and your installed binary's `--help` output ever disagree,

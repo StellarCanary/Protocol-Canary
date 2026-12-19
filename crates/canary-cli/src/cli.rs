@@ -30,6 +30,15 @@ use canary_core::Surface;
 /// process with status 2 before a `Cli` is ever constructed, so any `Cli`
 /// value that exists represents a successfully parsed invocation.
 pub struct Cli {
+    /// Disable ANSI colour in terminal and error output. The flag is
+    /// global: it may be given before or after the subcommand
+    /// (`stellar-canary --no-color check` and
+    /// `stellar-canary check --no-color` are the same). A non-empty
+    /// `NO_COLOR` environment variable has the same effect, per the
+    /// convention at <https://no-color.org>.
+    #[arg(long = "no-color", global = true)]
+    pub no_color: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -510,9 +519,9 @@ pub struct InspectArgs {
     pub fixture: Option<String>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
-    /// paths are resolved against it. The root is never searched for in
-    /// parent directories.
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it. The root is never searched for in parent
+    /// directories.
     #[arg(long = "project-root", value_name = "PATH")]
     pub project_root: Option<PathBuf>,
 
@@ -588,9 +597,9 @@ pub struct FixturesArgs {
     pub fixtures_dir: Option<PathBuf>,
 
     /// Directory to treat as the project root (default: the current
-    /// directory). Relative `--config`, `--fixtures-dir` and `--output`
-    /// paths are resolved against it. The root is never searched for in
-    /// parent directories.
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it. The root is never searched for in parent
+    /// directories.
     #[arg(long = "project-root", value_name = "PATH")]
     pub project_root: Option<PathBuf>,
 
@@ -626,12 +635,14 @@ pub struct FixturesArgs {
 /// `check --format json | stellar-canary report -` can pipe a run straight
 /// into a Markdown job summary.
 ///
-/// The two fields map one-to-one onto the subcommand's arguments:
+/// The fields map one-to-one onto the subcommand's arguments:
 ///
 /// - [`ReportArgs::path`] is the positional report file, or `-` to read the
 ///   report from standard input until EOF (capped at 10 MiB).
 /// - [`ReportArgs::format`] is the `--format` flag: `markdown` by default,
 ///   with `terminal`, `json` and `junit` available.
+/// - [`ReportArgs::output`] is the optional `--output` flag: the rendered
+///   report is also written atomically to that path.
 ///
 /// Parsing is performed by `clap` and performs no I/O and cannot panic: a
 /// missing path, an unknown format, or an unreadable or malformed report is
@@ -655,6 +666,10 @@ pub struct ReportArgs {
     /// Output format to render the stored report as.
     #[arg(long, value_enum, default_value_t = OutputFormat::Markdown)]
     pub format: OutputFormat,
+
+    /// Also write the rendered report to this path (atomically).
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -689,6 +704,10 @@ pub struct DiffArgs {
 
     /// Path to the baseline report to compare the current report against.
     pub baseline_report: PathBuf,
+
+    /// Also write the diff JSON to this path (atomically).
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Parser)]
@@ -712,6 +731,7 @@ pub struct DiffArgs {
 /// ```text
 /// stellar-canary lock
 /// stellar-canary lock --protocol 29 --fixtures-dir fixtures
+/// stellar-canary lock --project-root path/to/project
 /// stellar-canary lock verify
 /// ```
 pub struct LockArgs {
@@ -723,9 +743,17 @@ pub struct LockArgs {
     #[arg(long)]
     pub protocol: Option<u32>,
 
-    /// Directory containing fixture files.
-    #[arg(long = "fixtures-dir", default_value = "fixtures")]
-    pub fixtures_dir: PathBuf,
+    /// Directory to treat as the project root (default: the current
+    /// directory). Relative `--config` and `--fixtures-dir` paths are
+    /// resolved against it, and the lockfile is written there. The root
+    /// is never searched for in parent directories.
+    #[arg(long = "project-root", value_name = "PATH")]
+    pub project_root: Option<PathBuf>,
+
+    /// Directory containing fixture files (overrides `fixtures_dir` in
+    /// .stellar-canary.toml; default: fixtures).
+    #[arg(long = "fixtures-dir", value_name = "PATH")]
+    pub fixtures_dir: Option<PathBuf>,
 
     /// Path to a configuration file (default: .stellar-canary.toml in the
     /// project root).
@@ -799,7 +827,7 @@ pub struct CompletionsArgs {
 /// Arguments for the `stellar-canary fixture-pack` subcommand.
 ///
 /// `fixture-pack` provides offline operations on fixture packs: verify
-/// checks a pack directory or archive against its registry manifest.
+/// checks an unpacked pack directory against its registry manifest.
 #[derive(Debug, Subcommand)]
 pub enum FixturePackArgs {
     /// Verify a fixture pack directory against its registry-v1.json manifest.
@@ -811,7 +839,7 @@ pub enum FixturePackArgs {
 /// Arguments for `stellar-canary fixture-pack verify`.
 #[derive(Debug, Parser)]
 pub struct FixturePackVerifyArgs {
-    /// Path to a fixture pack directory or archive to verify.
+    /// Path to an unpacked fixture pack directory to verify. Archives are not supported (exit code 2).
     pub path: PathBuf,
 
     /// Path to the registry-v1.json manifest. If omitted, looks for
@@ -954,6 +982,34 @@ mod tests {
             assert_eq!(args.output, Some(PathBuf::from("result.json")));
         } else {
             panic!("Expected Check command");
+        }
+    }
+
+    #[test]
+    fn report_and_diff_accept_output_flag() {
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "report",
+            "result.json",
+            "--output",
+            "out.md",
+        ]);
+        match cli.command {
+            Command::Report(args) => assert_eq!(args.output, Some(PathBuf::from("out.md"))),
+            other => panic!("unexpected command {other:?}"),
+        }
+
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "diff",
+            "current.json",
+            "baseline.json",
+            "--output",
+            "diff.json",
+        ]);
+        match cli.command {
+            Command::Diff(args) => assert_eq!(args.output, Some(PathBuf::from("diff.json"))),
+            other => panic!("unexpected command {other:?}"),
         }
     }
 
@@ -1200,8 +1256,8 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("validate"), "the help lists it: {text}");
         assert!(
-            text.contains("config <COMMAND>"),
-            "the usage line names the group: {text}"
+            text.contains("config [OPTIONS] <COMMAND>"),
+            "the usage line names the group (with the global --no-color option): {text}"
         );
     }
 
@@ -1289,6 +1345,47 @@ mod tests {
             .map(|shell| shell.to_possible_value().unwrap().get_name().to_string())
             .collect();
         assert_eq!(names, ["bash", "zsh", "fish", "powershell"]);
+    }
+
+    #[test]
+    fn no_color_flag_defaults_to_false_and_is_global() {
+        // Absent on a plain invocation.
+        assert!(!Cli::parse_from(["stellar-canary", "check"]).no_color);
+        // Before the subcommand.
+        assert!(Cli::parse_from(["stellar-canary", "--no-color", "check"]).no_color);
+        // After the subcommand (global args propagate).
+        assert!(Cli::parse_from(["stellar-canary", "check", "--no-color"]).no_color);
+        // And on an unrelated subcommand.
+        assert!(Cli::parse_from(["stellar-canary", "inspect", "--no-color"]).no_color);
+    }
+
+    #[test]
+    fn lock_flag_defaults_to_none_and_uses_the_config_cascade() {
+        let cli = Cli::parse_from(["stellar-canary", "lock"]);
+        if let Command::Lock(args) = cli.command {
+            assert_eq!(args.project_root, None);
+            assert_eq!(
+                args.fixtures_dir, None,
+                "no built-in default: the configured fixtures_dir applies"
+            );
+        } else {
+            panic!("Expected Lock command");
+        }
+
+        let cli = Cli::parse_from([
+            "stellar-canary",
+            "lock",
+            "--project-root",
+            "member",
+            "--fixtures-dir",
+            "custom-fixtures",
+        ]);
+        if let Command::Lock(args) = cli.command {
+            assert_eq!(args.project_root, Some(PathBuf::from("member")));
+            assert_eq!(args.fixtures_dir, Some(PathBuf::from("custom-fixtures")));
+        } else {
+            panic!("Expected Lock command");
+        }
     }
 
     #[test]

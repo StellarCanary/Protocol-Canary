@@ -539,3 +539,121 @@ fn the_typed_encoders_are_total_and_deterministic() {
         encode_ledger_close_meta(&meta).unwrap()
     );
 }
+
+fn run_xdr_fixture(id: &str, body_toml: &str) -> canary_core::CompatibilityResult {
+    use canary_core::{
+        CacheStore, ExecutionContext, GitContext, NetworkContext, NetworkName, ProjectContext,
+        ProjectType, ProtocolVersion, RunOptions,
+    };
+    use canary_xdr::{DefaultXdrRunner, XdrFixture, XdrRunner};
+
+    let loaded = canary_fixtures::parse_fixture_str(
+        &format!(
+            "id = \"{id}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"cap-83\"\ndescription = \"test\"\n{body_toml}"
+        ),
+        std::path::Path::new("test.toml"),
+    )
+    .unwrap();
+    let fixture = XdrFixture::from_loaded(&loaded).unwrap();
+    let context = ExecutionContext {
+        protocol: ProtocolVersion(28),
+        project: ProjectContext {
+            root: ".".into(),
+            name: "test".into(),
+            project_type: ProjectType::Unknown,
+            capabilities: vec![],
+        },
+        network: NetworkContext {
+            name: NetworkName::Testnet,
+            rpc_url: "https://example.invalid".into(),
+            passphrase: "Test SDF Network ; September 2015".into(),
+            observed_protocol: None,
+        },
+        fixtures: canary_core::FixtureStore::default(),
+        git: GitContext::default(),
+        cache: CacheStore::new(std::env::temp_dir().join("canary-xdr-errors-tests-cache")),
+        options: RunOptions::default(),
+    };
+
+    DefaultXdrRunner.run(&fixture, &context).unwrap()
+}
+
+#[test]
+fn default_xdr_runner_surfaces_exact_byte_offsets_on_malformed_xdr() {
+    use canary_core::Status;
+
+    // 1. Truncated StellarValue (missing the last 4 bytes): reader stops at the
+    //    exact truncated buffer length.
+    let sv_bytes = stellar_value_bytes();
+    let truncated_len = sv_bytes.len() - 4;
+    let truncated_b64 = to_base64(&sv_bytes[..truncated_len]);
+    let result = run_xdr_fixture(
+        "p28-xdr-truncated-sv",
+        &format!("type = \"StellarValue\"\nkind = \"decode-success\"\nvalue_base64 = \"{truncated_b64}\"\n"),
+    );
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("failure details must be present");
+    assert!(
+        details.contains(&format!("at byte offset {truncated_len}:")),
+        "expected exact byte offset {truncated_len} in details: {details}"
+    );
+
+    // 2. Trailing bytes after a complete ScVal: offset points to the exact end
+    //    of the decoded ScVal.
+    let sc_bytes = sc_val_bytes();
+    let mut sc_with_trailing = sc_bytes.clone();
+    sc_with_trailing.extend_from_slice(&[0, 1, 2, 3]);
+    let result = run_xdr_fixture(
+        "p28-xdr-trailing-scval",
+        &format!(
+            "type = \"ScVal\"\nkind = \"roundtrip\"\nvalue_base64 = \"{}\"\n",
+            to_base64(&sc_with_trailing)
+        ),
+    );
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("failure details must be present");
+    assert!(
+        details.contains(&format!("at byte offset {}:", sc_bytes.len())),
+        "expected exact byte offset {} in details: {details}",
+        sc_bytes.len()
+    );
+    assert!(details.contains("trailing byte(s)"), "{details}");
+
+    // 3. Corrupt discriminant in ContractExecutable (4-byte enum discriminant
+    //    is read before failing at offset 4).
+    let mut bad_exec = contract_executable_bytes();
+    bad_exec[..4].copy_from_slice(&99u32.to_be_bytes());
+    let result = run_xdr_fixture(
+        "p28-xdr-corrupt-exec",
+        &format!(
+            "type = \"ContractExecutable\"\nkind = \"encode-equals\"\nvalue_base64 = \"{}\"\nexpected_base64 = \"AAAA\"\n",
+            to_base64(&bad_exec)
+        ),
+    );
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("failure details must be present");
+    assert!(
+        details.contains("at byte offset 4:"),
+        "expected byte offset 4 in details: {details}"
+    );
+
+    // 4. Truncated LedgerCloseMeta in decode-json-equals surfaces its byte offset.
+    let meta_bytes = from_base64(&ledger_close_meta_xdr());
+    let meta_truncated = &meta_bytes[..meta_bytes.len() - 4];
+    let result = run_xdr_fixture(
+        "p28-xdr-truncated-meta",
+        &format!(
+            "type = \"LedgerCloseMeta\"\nkind = \"decode-json-equals\"\nvalue_base64 = \"{}\"\nexpected_json = '{{}}'\n",
+            to_base64(meta_truncated)
+        ),
+    );
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("failure details must be present");
+    let expected_offset = decode_ledger_close_meta(&to_base64(meta_truncated))
+        .unwrap_err()
+        .byte_offset();
+    assert!(
+        details.contains(&format!("at byte offset {expected_offset}:")),
+        "expected exact byte offset {expected_offset} in details: {details}"
+    );
+}

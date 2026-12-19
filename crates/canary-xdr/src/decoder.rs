@@ -309,6 +309,35 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
     }
 }
 
+/// Decodes `base64_text` as the named XDR type, returning [`XdrDecodeError`]
+/// with the byte offset at which decoding failed.
+///
+/// Used by `runner.rs` so generic runner diagnostics surface the exact XDR
+/// byte offset for every supported type, without changing [`decode`]'s
+/// public error type.
+pub(crate) fn decode_with_offset(
+    type_name: XdrTypeName,
+    base64_text: &str,
+) -> Result<DecodedValue, XdrDecodeError> {
+    match type_name {
+        XdrTypeName::StellarValue => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::StellarValue)
+        }
+        XdrTypeName::ContractExecutable => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::ContractExecutable)
+        }
+        XdrTypeName::ScVal => read_xdr_from_base64(type_name, base64_text).map(DecodedValue::ScVal),
+        XdrTypeName::TransactionEnvelope => read_xdr_from_base64(type_name, base64_text)
+            .map(|envelope| DecodedValue::TransactionEnvelope(Box::new(envelope))),
+        XdrTypeName::LedgerEntry => read_xdr_from_base64(type_name, base64_text)
+            .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
+        XdrTypeName::LedgerHeader => read_xdr_from_base64(type_name, base64_text)
+            .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
+        XdrTypeName::LedgerCloseMeta => read_xdr_from_base64(type_name, base64_text)
+            .map(|meta| DecodedValue::LedgerCloseMeta(Box::new(meta))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,7 +21,7 @@ pub use json::JsonReporter;
 pub use junit::JUnitReporter;
 pub use markdown::MarkdownReporter;
 pub use terminal::TerminalReporter;
-pub use writer::atomic_write_report;
+pub use writer::{atomic_write_report, atomic_write_report_with};
 
 /// A fixture the planner decided not to run, and why — carried into the
 /// report as plain data so reporters don't need to depend on

@@ -28,7 +28,8 @@ fn surface_cell(results: &[&canary_core::CompatibilityResult]) -> &'static str {
 /// inline construct is backslash-escaped, the three HTML-significant
 /// characters become entities (a backslash does not neutralise them in
 /// every renderer), and CR/LF collapse to a single space so the surrounding
-/// report layout is unchanged. Backslash is handled first, so an escape a
+/// report layout is unchanged. Pipes are backslash-escaped so report text
+/// cannot break a Markdown table. Backslash is handled first, so an escape a
 /// report value already carried stays literal text instead of becoming an
 /// escape introducer.
 fn markdown_text(text: &str) -> String {
@@ -36,7 +37,7 @@ fn markdown_text(text: &str) -> String {
     for character in text.chars() {
         match character {
             '\\' => out.push_str("\\\\"),
-            '`' | '*' | '_' | '[' | ']' | '~' => {
+            '`' | '*' | '_' | '[' | ']' | '~' | '|' => {
                 out.push('\\');
                 out.push(character);
             }
@@ -204,9 +205,11 @@ fn state_label(state: State) -> &'static str {
 /// Escapes report-supplied text for one GitHub table cell.
 ///
 /// GitHub Flavored Markdown reads a raw `|` as a column division and treats
-/// line breaks as the end of the row, so both are neutralised: pipes are
-/// backslash-escaped and carriage returns / line feeds collapse away.
-/// Backslashes are escaped first, or the pipe escaping would double every
+/// line breaks as the end of the row, so pipes are backslash-escaped and
+/// carriage returns / line feeds collapse away. HTML-significant characters
+/// become entities so raw HTML cannot be injected, and Markdown formatting
+/// characters are backslash-escaped so table cells stay literal text.
+/// Backslashes are escaped first, or the other escapes would double every
 /// escape a report already carried.
 fn comparison_cell(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -214,6 +217,13 @@ fn comparison_cell(text: &str) -> String {
         match character {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '`' | '*' | '_' | '[' | ']' | '~' => {
+                out.push('\\');
+                out.push(character);
+            }
             '\n' | '\r' => {}
             other => out.push(other),
         }
@@ -517,6 +527,20 @@ mod tests {
                 "- **p28-xdr-1 ### Injected heading**: first line - injected top-level bullet\n"
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn pipes_and_table_and_html_metacharacters_are_escaped() {
+        assert_eq!(
+            markdown_text("a|b"),
+            "a\\|b",
+            "pipes in report text must not divide a table cell"
+        );
+        assert_eq!(
+            comparison_cell("<b>*x*</b>|a`b`_c_[d]_~e~&f"),
+            "&lt;b&gt;\\*x\\*&lt;/b&gt;\\|a\\`b\\`\\_c\\_\\[d\\]\\_\\~e\\~&amp;f",
+            "comparison cells must neutralise HTML and Markdown metacharacters"
         );
     }
 

@@ -572,10 +572,43 @@ pub(crate) fn decode_with_offset(
             .map(|envelope| DecodedValue::TransactionEnvelope(Box::new(envelope))),
         XdrTypeName::LedgerEntry => read_xdr_from_base64(type_name, base64_text)
             .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
+        XdrTypeName::LedgerKey => read_xdr_from_base64(type_name, base64_text)
+            .map(|key| DecodedValue::LedgerKey(Box::new(key))),
         XdrTypeName::LedgerHeader => read_xdr_from_base64(type_name, base64_text)
             .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
         XdrTypeName::LedgerCloseMeta => read_xdr_from_base64(type_name, base64_text)
             .map(|meta| DecodedValue::LedgerCloseMeta(Box::new(meta))),
+        XdrTypeName::ConfigSettingEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::ConfigSettingEntry)
+        }
+        XdrTypeName::TtlEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::TtlEntry)
+        }
+        XdrTypeName::AccountEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::AccountEntry)
+        }
+        XdrTypeName::TrustLineEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::TrustLineEntry)
+        }
+        XdrTypeName::OfferEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::OfferEntry)
+        }
+        XdrTypeName::DataEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::DataEntry)
+        }
+        XdrTypeName::ClaimableBalanceEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::ClaimableBalanceEntry)
+        }
+        XdrTypeName::LiquidityPoolEntry => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::LiquidityPoolEntry)
+        }
+        XdrTypeName::Asset => read_xdr_from_base64(type_name, base64_text).map(DecodedValue::Asset),
+        XdrTypeName::MuxedAccount => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::MuxedAccount)
+        }
+        XdrTypeName::SignerKey => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::SignerKey)
+        }
     }
 }
 

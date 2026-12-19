@@ -215,6 +215,16 @@ pub fn parse_fixture_str(raw_text: &str, path: &Path) -> Result<LoadedFixture, F
             path: path.to_path_buf(),
         });
     }
+    if raw.category.trim().is_empty() {
+        return Err(FixtureError::EmptyCategory {
+            path: path.to_path_buf(),
+        });
+    }
+    if raw.description.trim().is_empty() {
+        return Err(FixtureError::EmptyDescription {
+            path: path.to_path_buf(),
+        });
+    }
 
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
 
@@ -601,6 +611,31 @@ mod tests {
         let missing = digest_of(&dir.path, DIGEST_FIXTURE);
         std::fs::write(dir.path.join("in.bin"), "").unwrap();
         assert_ne!(missing, digest_of(&dir.path, DIGEST_FIXTURE));
+    }
+
+    #[test]
+    fn rejects_empty_or_whitespace_only_category_and_description() {
+        for blank in ["", " ", "   "] {
+            let text = format!(
+                "id = \"p28-xdr-blank\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"{blank}\"\ndescription = \"d\"\n"
+            );
+            let err = parse_fixture_str(&text, Path::new("blank-category.toml")).unwrap_err();
+            assert!(
+                matches!(err, FixtureError::EmptyCategory { .. }),
+                "category {blank:?} should be rejected, got: {err:?}"
+            );
+            assert!(err.to_string().contains("empty category"), "{err}");
+
+            let text = format!(
+                "id = \"p28-xdr-blank\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"c\"\ndescription = \"{blank}\"\n"
+            );
+            let err = parse_fixture_str(&text, Path::new("blank-description.toml")).unwrap_err();
+            assert!(
+                matches!(err, FixtureError::EmptyDescription { .. }),
+                "description {blank:?} should be rejected, got: {err:?}"
+            );
+            assert!(err.to_string().contains("empty description"), "{err}");
+        }
     }
 
     #[test]

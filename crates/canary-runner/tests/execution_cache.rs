@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use canary_core::{
-    CachePolicy, CacheStore, CanaryError, CompatibilityResult, ExecutionContext, FixtureStore,
-    GitContext, NetworkContext, NetworkName, ProjectContext, ProjectType, ProtocolVersion,
-    ResultSource, RunOptions, Status, Surface,
+    CachePolicy, CacheStore, CanaryError, Capability, CompatibilityResult, ExecutionContext,
+    FixtureStore, GitContext, NetworkContext, NetworkName, ProjectContext, ProjectType,
+    ProtocolVersion, ResultSource, RunOptions, Status, Surface,
 };
 use canary_fixtures::parse_fixture_str;
 use canary_rpc::RpcFixture;
@@ -1136,4 +1136,51 @@ async fn soroban_runs_call_simulate_transaction() {
     )
     .await;
     assert_eq!(result.status, Status::Pass);
+}
+
+#[tokio::test]
+async fn different_network_passphrases_produce_distinct_cache_keys() {
+    let server = server_answering(get_network(28)).await;
+    let cache = TempCache::new("rpc-passphrase");
+    let plan = rpc_plan(rpc_fixture("rpc-passphrase"));
+
+    let first = run_one(&plan, &context(cache.store(live_policy())), &server.uri()).await;
+    assert_eq!(first.source, ResultSource::Live);
+
+    let mut other = context(cache.store(live_policy()));
+    other.network.passphrase = "Other Network ; 2026".into();
+    let second = run_one(&plan, &other, &server.uri()).await;
+    assert_eq!(
+        second.source,
+        ResultSource::Live,
+        "a different passphrase with the same URL must not reuse the entry"
+    );
+    assert_eq!(cache.entries().len(), 2, "each passphrase has its own key");
+    assert_eq!(request_count(&server).await, 2);
+}
+
+#[tokio::test]
+async fn duplicate_capabilities_produce_the_same_fingerprint() {
+    let cache = TempCache::new("duplicate-capabilities");
+    let plan = xdr_plan(xdr_fixture(
+        "duplicate-capabilities",
+        "decode-success",
+        VALID_STELLAR_VALUE,
+    ));
+
+    let mut duplicated = context(cache.store(default_policy()));
+    duplicated.project.capabilities =
+        vec![Capability::SorobanContract, Capability::SorobanContract];
+    let first = run_one(&plan, &duplicated, NO_ENDPOINT).await;
+    assert_eq!(first.source, ResultSource::Live);
+
+    let mut single = context(cache.store(default_policy()));
+    single.project.capabilities = vec![Capability::SorobanContract];
+    let second = run_one(&plan, &single, NO_ENDPOINT).await;
+    assert_eq!(
+        second.source,
+        ResultSource::Cache,
+        "duplicate capability entries must fingerprint like the deduplicated set"
+    );
+    assert_eq!(cache.entries().len(), 1);
 }

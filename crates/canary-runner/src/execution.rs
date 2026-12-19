@@ -8,12 +8,15 @@
 //! happened to finish first.
 
 use canary_core::{
-    CompatibilityResult, ExecutionContext, FixtureMetadata, ProtocolVersion, Status, Surface,
+    CanaryError, CompatibilityResult, ExecutionContext, FixtureMetadata, ProtocolVersion, Status,
+    Surface,
 };
-use canary_rpc::{HttpRpcClient, RetryPolicy, RpcFixture, RpcRunner};
-use canary_soroban::{SorobanFixture, SorobanRunner};
+use canary_rpc::{HttpRpcClient, RetryPolicy, RpcFixture};
+use canary_soroban::SorobanFixture;
 use canary_xdr::{DefaultXdrRunner, XdrFixture, XdrRunner};
 use futures::stream::{self, StreamExt};
+use std::future::Future;
+use std::pin::Pin;
 
 use crate::scheduler::CompatibilityPlan;
 
@@ -81,34 +84,78 @@ pub fn run_xdr_with<R: XdrRunner>(
         .collect()
 }
 
-async fn run_rpc(
-    fixtures: &[RpcFixture],
+trait SurfaceFixture {
+    fn metadata(&self) -> &FixtureMetadata;
+}
+
+impl SurfaceFixture for RpcFixture {
+    fn metadata(&self) -> &FixtureMetadata {
+        &self.metadata
+    }
+}
+
+impl SurfaceFixture for SorobanFixture {
+    fn metadata(&self) -> &FixtureMetadata {
+        &self.metadata
+    }
+}
+
+trait SurfaceRun<T: SurfaceFixture>: Sync {
+    fn run<'a>(
+        &'a self,
+        fixture: &'a T,
+        context: &'a ExecutionContext,
+    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>>;
+}
+
+impl SurfaceRun<RpcFixture> for canary_rpc::DefaultRpcRunner<HttpRpcClient> {
+    fn run<'a>(
+        &'a self,
+        fixture: &'a RpcFixture,
+        context: &'a ExecutionContext,
+    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>> {
+        Box::pin(canary_rpc::RpcRunner::run(self, fixture, context))
+    }
+}
+
+impl SurfaceRun<SorobanFixture> for canary_soroban::DefaultSorobanRunner<HttpRpcClient> {
+    fn run<'a>(
+        &'a self,
+        fixture: &'a SorobanFixture,
+        context: &'a ExecutionContext,
+    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>> {
+        Box::pin(canary_soroban::SorobanRunner::run(self, fixture, context))
+    }
+}
+
+async fn run_surfaces<T, R>(
+    fixtures: &[T],
     context: &ExecutionContext,
-    client: HttpRpcClient,
+    surface: Surface,
     concurrency: usize,
-) -> Vec<CompatibilityResult> {
-    let runner = canary_rpc::DefaultRpcRunner::new(client);
-
+    runner: &R,
+) -> Vec<CompatibilityResult>
+where
+    T: SurfaceFixture + Sync,
+    R: SurfaceRun<T>,
+{
     let mut indexed: Vec<(usize, CompatibilityResult)> = stream::iter(fixtures.iter().enumerate())
-        .map(|(index, fixture)| {
-            let runner = &runner;
-            async move {
-                let cache_key = cache_key(context, &fixture.metadata);
-                if let Some(cached) = context.cache.get(&cache_key, Surface::Rpc) {
-                    return (index, cached);
-                }
-
-                let result = runner.run(fixture, context).await.unwrap_or_else(|e| {
-                    error_result(
-                        &fixture.metadata.id,
-                        fixture.metadata.protocol,
-                        Surface::Rpc,
-                        &e.to_string(),
-                    )
-                });
-                let _ = context.cache.put(&cache_key, Surface::Rpc, &result);
-                (index, result)
+        .map(|(index, fixture)| async move {
+            let cache_key = cache_key(context, fixture.metadata());
+            if let Some(cached) = context.cache.get(&cache_key, surface) {
+                return (index, cached);
             }
+
+            let result = runner.run(fixture, context).await.unwrap_or_else(|e| {
+                error_result(
+                    &fixture.metadata().id,
+                    fixture.metadata().protocol,
+                    surface,
+                    &e.to_string(),
+                )
+            });
+            let _ = context.cache.put(&cache_key, surface, &result);
+            (index, result)
         })
         .buffer_unordered(concurrency)
         .collect()
@@ -118,6 +165,16 @@ async fn run_rpc(
     indexed.into_iter().map(|(_, result)| result).collect()
 }
 
+async fn run_rpc(
+    fixtures: &[RpcFixture],
+    context: &ExecutionContext,
+    client: HttpRpcClient,
+    concurrency: usize,
+) -> Vec<CompatibilityResult> {
+    let runner = canary_rpc::DefaultRpcRunner::new(client);
+    run_surfaces(fixtures, context, Surface::Rpc, concurrency, &runner).await
+}
+
 async fn run_soroban(
     fixtures: &[SorobanFixture],
     context: &ExecutionContext,
@@ -125,34 +182,7 @@ async fn run_soroban(
     concurrency: usize,
 ) -> Vec<CompatibilityResult> {
     let runner = canary_soroban::DefaultSorobanRunner::new(client);
-
-    let mut indexed: Vec<(usize, CompatibilityResult)> = stream::iter(fixtures.iter().enumerate())
-        .map(|(index, fixture)| {
-            let runner = &runner;
-            async move {
-                let cache_key = cache_key(context, &fixture.metadata);
-                if let Some(cached) = context.cache.get(&cache_key, Surface::Soroban) {
-                    return (index, cached);
-                }
-
-                let result = runner.run(fixture, context).await.unwrap_or_else(|e| {
-                    error_result(
-                        &fixture.metadata.id,
-                        fixture.metadata.protocol,
-                        Surface::Soroban,
-                        &e.to_string(),
-                    )
-                });
-                let _ = context.cache.put(&cache_key, Surface::Soroban, &result);
-                (index, result)
-            }
-        })
-        .buffer_unordered(concurrency)
-        .collect()
-        .await;
-
-    indexed.sort_by_key(|(index, _)| *index);
-    indexed.into_iter().map(|(_, result)| result).collect()
+    run_surfaces(fixtures, context, Surface::Soroban, concurrency, &runner).await
 }
 
 fn error_result(
@@ -187,6 +217,7 @@ fn project_fingerprint(context: &ExecutionContext) -> String {
         .map(|c| format!("{c:?}"))
         .collect();
     capabilities.sort();
+    capabilities.dedup();
     let git = match (&context.git.commit, context.git.is_dirty) {
         (Some(commit), Some(true)) => format!("{commit}+dirty"),
         (Some(commit), _) => commit.clone(),
@@ -205,7 +236,7 @@ fn cache_key(context: &ExecutionContext, fixture: &FixtureMetadata) -> canary_co
         fixture_digest: fixture.content_digest.clone(),
         protocol: context.protocol,
         project_fingerprint: project_fingerprint(context),
-        network: context.network.name.to_string(),
+        network: format!("{}|{:?}", context.network.name, context.network.passphrase),
         rpc_endpoint: context.network.rpc_url.clone(),
         observed_protocol: context.network.observed_protocol,
         tool_version: env!("CARGO_PKG_VERSION").to_string(),

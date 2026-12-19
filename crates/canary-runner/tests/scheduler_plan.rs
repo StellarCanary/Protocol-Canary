@@ -396,9 +396,9 @@ fn offline_mode_only_affects_surfaces_that_are_enabled() {
     assert_eq!(
         causes(&plan),
         [
-            SkipCause::SurfaceDisabled,
             SkipCause::Offline,
-            SkipCause::Offline
+            SkipCause::Offline,
+            SkipCause::SurfaceDisabled
         ]
     );
 }
@@ -614,11 +614,11 @@ fn explain_empty_plan_reports_each_combined_skip_cause() {
     assert_eq!(
         causes(&plan),
         [
+            SkipCause::ProtocolMismatch,
+            SkipCause::ProtocolMismatch,
             SkipCause::Offline,
             SkipCause::SurfaceDisabled,
             SkipCause::MissingCapability,
-            SkipCause::ProtocolMismatch,
-            SkipCause::ProtocolMismatch,
         ]
     );
 
@@ -683,4 +683,149 @@ fn explain_empty_plan_omits_causes_that_did_not_occur() {
     assert!(!message.contains("another protocol"), "{message}");
     assert!(!message.contains("disabled"), "{message}");
     assert!(!message.contains("capability"), "{message}");
+}
+
+#[test]
+fn build_plan_is_deterministic_regardless_of_loaded_fixture_order() {
+    let fixtures = vec![
+        xdr_fixture("p28-xdr-b"),
+        rpc_fixture("p28-rpc-b"),
+        soroban_fixture("p28-soroban-b"),
+        xdr_fixture("p28-xdr-a"),
+        rpc_fixture("p28-rpc-a"),
+        soroban_fixture("p28-soroban-a"),
+    ];
+    let mut reversed = fixtures.clone();
+    reversed.reverse();
+
+    let forward = build_plan_with(
+        &fixtures,
+        ProtocolVersion(28),
+        all_enabled(),
+        &project(),
+        NetworkMode::Live,
+    )
+    .expect("forward planning succeeds");
+    let backward = build_plan_with(
+        &reversed,
+        ProtocolVersion(28),
+        all_enabled(),
+        &project(),
+        NetworkMode::Live,
+    )
+    .expect("reverse planning succeeds");
+
+    let ids = |plan: &CompatibilityPlan| {
+        (
+            plan.xdr
+                .iter()
+                .map(|f| f.metadata.id.clone())
+                .collect::<Vec<_>>(),
+            plan.rpc
+                .iter()
+                .map(|f| f.metadata.id.clone())
+                .collect::<Vec<_>>(),
+            plan.soroban
+                .iter()
+                .map(|f| f.metadata.id.clone())
+                .collect::<Vec<_>>(),
+            plan.skipped
+                .iter()
+                .map(|s| s.fixture_id.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(ids(&forward), ids(&backward));
+
+    let disabled_rpc = EnabledSurfaces {
+        xdr: true,
+        rpc: false,
+        soroban: true,
+    };
+    let skipped = vec![
+        rpc_fixture("p28-rpc-b"),
+        rpc_fixture("p28-rpc-a"),
+        loaded("p27-xdr-z", 27, "xdr", XDR_BODY),
+        loaded("p27-xdr-a", 27, "xdr", XDR_BODY),
+    ];
+    let mut skipped_reversed = skipped.clone();
+    skipped_reversed.reverse();
+    let forward_skips = build_plan_with(
+        &skipped,
+        ProtocolVersion(28),
+        disabled_rpc,
+        &project(),
+        NetworkMode::Live,
+    )
+    .expect("planning succeeds");
+    let backward_skips = build_plan_with(
+        &skipped_reversed,
+        ProtocolVersion(28),
+        disabled_rpc,
+        &project(),
+        NetworkMode::Live,
+    )
+    .expect("planning succeeds");
+    assert_eq!(ids(&forward_skips), ids(&backward_skips));
+    assert_eq!(
+        forward_skips
+            .skipped
+            .iter()
+            .map(|s| s.fixture_id.as_str())
+            .collect::<Vec<_>>(),
+        ["p27-xdr-a", "p27-xdr-z", "p28-rpc-a", "p28-rpc-b"]
+    );
+}
+
+#[test]
+fn explain_empty_plan_names_disabled_surfaces_and_missing_capabilities() {
+    let capability_toml = format!(
+        "id = \"p28-xdr-needs\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"c\"\ndescription = \"d\"\nrequired_capabilities = [\"soroban-contract\", \"wasm-artifact\"]\n{XDR_BODY}"
+    );
+    let needs_capability = canary_fixtures::parse_fixture_str(
+        &capability_toml,
+        std::path::Path::new("capability-names.toml"),
+    )
+    .expect("the capability fixture parses");
+    let fixtures = vec![
+        rpc_fixture("p28-rpc-disabled-a"),
+        rpc_fixture("p28-rpc-disabled-b"),
+        soroban_fixture("p28-soroban-disabled-a"),
+        needs_capability,
+    ];
+    let enabled = EnabledSurfaces {
+        xdr: true,
+        rpc: false,
+        soroban: false,
+    };
+    let plan = build_plan_with(
+        &fixtures,
+        ProtocolVersion(28),
+        enabled,
+        &project_with(&[Capability::SorobanContract]),
+        NetworkMode::Live,
+    )
+    .expect("planning succeeds");
+    assert_eq!(plan.applicable_count(), 0);
+
+    let message = explain_empty_plan(
+        &plan,
+        &fixtures,
+        ProtocolVersion(28),
+        std::path::Path::new("."),
+    );
+    assert!(
+        message.contains("are on a surface that is disabled in configuration (rpc, soroban)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("require a capability this project does not declare (WasmArtifact)"),
+        "{message}"
+    );
+    assert!(!message.contains("SorobanContract"), "{message}");
+    assert_eq!(
+        message.matches("(rpc, soroban)").count(),
+        1,
+        "disabled surfaces are deduplicated and sorted: {message}"
+    );
 }

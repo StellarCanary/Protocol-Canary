@@ -1,0 +1,11 @@
+id = "conformance-invalid-xdr-unsafe-expected-path"
+protocol = 28
+surface = "xdr"
+category = "conformance"
+description = "Rejected XDR fixture whose expected_file escapes the fixture directory."
+source_reference = "CAP-0083"
+expected_file = "../../escape.bin"
+
+type = "StellarValue"
+kind = "decode-success"
+value_base64 = "AAAAAA=="

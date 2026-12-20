@@ -12,7 +12,9 @@
     {"id": "valid-rpc-field-absent", "path": "valid/rpc-field-absent.toml", "surface": "rpc", "covers": ["field-absent"]},
     {"id": "valid-soroban-simulation-success", "path": "valid/soroban-simulation-success.toml", "surface": "soroban", "covers": ["simulation-success"]},
     {"id": "valid-soroban-simulation-error", "path": "valid/soroban-simulation-error.toml", "surface": "soroban", "covers": ["simulation-error"]},
-    {"id": "valid-soroban-empty-args-boundary", "path": "valid/soroban-empty-args-boundary.toml", "surface": "soroban", "covers": ["empty args", "sequence number zero"]}
+    {"id": "valid-soroban-empty-args-boundary", "path": "valid/soroban-empty-args-boundary.toml", "surface": "soroban", "covers": ["empty args", "sequence number zero"]},
+    {"id": "valid-xdr-crlf", "path": "valid/xdr-crlf.toml", "surface": "xdr", "covers": ["CRLF line endings"]},
+    {"id": "valid-xdr-utf8-bom", "path": "valid/xdr-utf8-bom.toml", "surface": "xdr", "covers": ["UTF-8 BOM"]}
   ],
   "rejected": [
     {"id": "invalid-xdr-toml-syntax", "path": "invalid/xdr-toml-syntax.toml", "surface": "xdr", "error_code": "invalid-toml", "diagnostic_contains": "invalid TOML"},
@@ -26,6 +28,9 @@
     {"id": "invalid-soroban-missing-expect", "path": "invalid/soroban-missing-expect.toml", "surface": "soroban", "error_code": "missing-required-field", "diagnostic_contains": "missing required field 'expect'"},
     {"id": "invalid-soroban-sequence-type", "path": "invalid/soroban-sequence-type.toml", "surface": "soroban", "error_code": "wrong-field-type", "diagnostic_contains": "field 'sequence_number' must be of type int"},
     {"id": "invalid-soroban-unknown-expect-key", "path": "invalid/soroban-unknown-expect-key.toml", "surface": "soroban", "error_code": "unknown-soroban-expect-key", "diagnostic_contains": "unexpected key(s) 'message_contain' in 'expect'"},
-    {"id": "invalid-soroban-message-type", "path": "invalid/soroban-message-type.toml", "surface": "soroban", "error_code": "wrong-soroban-message-type", "diagnostic_contains": "expect.message_contains must be a string"}
+    {"id": "invalid-soroban-message-type", "path": "invalid/soroban-message-type.toml", "surface": "soroban", "error_code": "wrong-soroban-message-type", "diagnostic_contains": "expect.message_contains must be a string"},
+    {"id": "invalid-xdr-unsafe-input-path", "path": "invalid/xdr-unsafe-input-path.toml", "surface": "xdr", "error_code": "unsafe-reference", "diagnostic_contains": "escapes the fixture directory"},
+    {"id": "invalid-xdr-unsafe-expected-path", "path": "invalid/xdr-unsafe-expected-path.toml", "surface": "xdr", "error_code": "unsafe-reference", "diagnostic_contains": "escapes the fixture directory"},
+    {"id": "invalid-xdr-empty-id", "path": "invalid/xdr-empty-id.toml", "surface": "xdr", "error_code": "empty-id", "diagnostic_contains": "empty id"}
   ]
 }

@@ -1,0 +1,11 @@
+id = "conformance-invalid-xdr-unsafe-input-path"
+protocol = 28
+surface = "xdr"
+category = "conformance"
+description = "Rejected XDR fixture whose input_file escapes the fixture directory."
+source_reference = "CAP-0083"
+input_file = "../outside.bin"
+
+type = "StellarValue"
+kind = "decode-success"
+value_base64 = "AAAAAA=="

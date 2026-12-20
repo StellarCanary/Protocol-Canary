@@ -1,0 +1,10 @@
+id = "   "
+protocol = 28
+surface = "xdr"
+category = "conformance"
+description = "Rejected XDR fixture with a whitespace-only id."
+source_reference = "CAP-0083"
+
+type = "StellarValue"
+kind = "decode-success"
+value_base64 = "AAAAAA=="

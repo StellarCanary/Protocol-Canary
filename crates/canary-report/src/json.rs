@@ -419,6 +419,18 @@ impl JsonReporter {
             .unwrap_or_else(|e| format!("{{\"error\": \"failed to serialize report: {e}\"}}"))
     }
 
+    /// Streams the same JSON bytes as [`render`](JsonReporter::render)
+    /// directly to `writer`, without building the whole report in memory.
+    pub fn write_to(input: &ReportInput, writer: impl std::io::Write) -> std::io::Result<()> {
+        let report = JsonReport::from(input);
+        serde_json::to_writer_pretty(writer, &report).map_err(std::io::Error::other)
+    }
+
+    /// Streams the JSON report atomically to `path`.
+    pub fn write_atomic(path: &std::path::Path, input: &ReportInput) -> std::io::Result<()> {
+        crate::atomic_write_report_with(path, |file| Self::write_to(input, file))
+    }
+
     /// Parses a previously rendered JSON report back into a [`ReportInput`]
     /// so it can be re-rendered in another format without re-running
     /// anything.
@@ -486,6 +498,14 @@ mod tests {
     }
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn streaming_writer_matches_render_byte_for_byte() {
+        let report = input();
+        let mut streamed = Vec::new();
+        JsonReporter::write_to(&report, &mut streamed).unwrap();
+        assert_eq!(streamed, JsonReporter::render(&report).into_bytes());
+    }
 
     #[test]
     fn run_is_absent_when_the_build_commit_was_not_recorded() {

@@ -22,10 +22,20 @@ P30_IDS = (
     "p30-xdr-cap0088-stellar-value-signed-ms-roundtrip",
 )
 P30_RPC_IDS = (
+    "p30-rpc-fee-stats-shape",
     "p30-rpc-get-ledgers-bounded-page",
     "p30-rpc-get-transactions-bounded-page",
+    "p30-rpc-health-shape",
     "p30-rpc-version-info-protocol-30",
+    "p30-soroban-native-asset-name",
+    "p30-soroban-sim-error-missing-contract",
+    "p30-soroban-sim-error-unknown-function",
 )
+
+
+def skip_surface(fixture_id: str) -> str:
+    """The disabled surface a skipped Protocol 30 fixture belongs to."""
+    return "soroban" if fixture_id.startswith("p30-soroban-") else "rpc"
 
 
 def p30_report() -> dict:
@@ -46,9 +56,9 @@ def p30_report() -> dict:
         "skipped": [
             {
                 "fixtureId": fixture_id,
-                "surface": "rpc",
+                "surface": skip_surface(fixture_id),
                 "code": "SURFACE_DISABLED",
-                "reason": "rpc checks are disabled in configuration",
+                "reason": f"{skip_surface(fixture_id)} checks are disabled in configuration",
             }
             for fixture_id in P30_RPC_IDS
         ],
@@ -213,7 +223,7 @@ class CiAllowlistTests(unittest.TestCase):
             for fixture_id in self.ids
         ]
         report["skipped"] = [
-            {"fixtureId": fixture_id, "surface": "rpc", "code": "SURFACE_DISABLED", "reason": "rpc checks are disabled in configuration"}
+            {"fixtureId": fixture_id, "surface": skip_surface(fixture_id), "code": "SURFACE_DISABLED", "reason": f"{skip_surface(fixture_id)} checks are disabled in configuration"}
             for fixture_id in self.entry["expected_skipped_id"].split(",") if fixture_id
         ]
         report["counts"].update(total=len(self.ids), passed=len(self.ids), skipped=len(report["skipped"]))

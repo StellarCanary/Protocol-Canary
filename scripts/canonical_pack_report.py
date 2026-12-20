@@ -13,6 +13,10 @@ class ReportValidationError(ValueError):
     """The canonical pack report does not prove the requested checks ran."""
 
 
+# Non-XDR surfaces the canonical-pack lane switches off; their fixtures must be
+# reported as skipped, never executed.
+DISABLED_SURFACES = ("rpc", "soroban")
+
 def _fixture_ids(csv: str, *, label: str = "expected XDR fixture ids") -> tuple[str, ...]:
     ids = tuple(part.strip() for part in csv.split(",") if part.strip())
     if len(set(ids)) != len(ids):
@@ -126,13 +130,15 @@ def validate_report(
             reason = skip.get("reason")
             if not isinstance(reason, str):
                 raise ReportValidationError(f"skipped[{index}].reason must be a string")
+            surface = skip.get("surface")
             if (
-                skip.get("surface") != "rpc"
+                surface not in DISABLED_SURFACES
                 or skip.get("code") != "SURFACE_DISABLED"
-                or "rpc checks are disabled in configuration" not in reason
+                or f"{surface} checks are disabled in configuration" not in reason
             ):
                 raise ReportValidationError(
-                    f"fixture {skipped_ids[index]} was not explicitly skipped as disabled RPC"
+                    f"fixture {skipped_ids[index]} was not explicitly skipped as a disabled "
+                    f"{'/'.join(DISABLED_SURFACES)} surface"
                 )
 
     return {key: counts[key] for key in ("total", "passed", "failed", "errors", "skipped")}

@@ -20,11 +20,27 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+fn temp_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("cannot list {}: {e}", dir.display()))
+        .map(|entry| {
+            entry
+                .expect("a readable directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".tmp"))
+        .collect();
+    names.sort();
+    names
+}
+
 fn assert_no_orphaned_temp(dir: &Path) {
-    let orphan = dir.join("report.json.tmp");
+    let orphans = temp_files(dir);
     assert!(
-        !orphan.exists(),
-        "no .tmp sibling may remain in {}",
+        orphans.is_empty(),
+        "no .tmp sibling may remain in {}: {orphans:?}",
         dir.display()
     );
 }
@@ -84,7 +100,7 @@ fn the_temp_file_lives_in_the_destination_directory() {
         err.to_string().contains("failed to write report to"),
         "actionable error naming the path, got: {err}"
     );
-    assert!(!dir.join("subdir.tmp").exists(), "no orphaned temp file");
+    assert_no_orphaned_temp(&dir);
 
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -259,69 +275,62 @@ fn a_failed_rename_removes_the_fully_written_staging_file() {
 }
 
 #[test]
-fn a_stale_staging_file_from_an_earlier_crash_is_removed_when_the_write_fails() {
+fn a_failed_write_removes_its_own_unique_staging_file_without_touching_unrelated_tmp_files() {
     let dir = temp_dir("stale-then-fail");
     let target = occupied_directory(&dir, "report.json");
-    // What a crash between write and rename in an earlier run leaves behind.
-    fs::write(dir.join("report.json.tmp"), "{\"truncated\": ").unwrap();
+    // A leftover from an older fixed name; the writer's own staging file is
+    // unique, so this unrelated file must be left alone.
+    let stale = dir.join("report.json.tmp");
+    fs::write(&stale, "{\"truncated\": ").unwrap();
+    let before = listing(&dir);
 
     atomic_write_report(&target, "new report\n").expect_err("the rename still fails");
 
-    assert_no_orphaned_temp(&dir);
     assert_eq!(
         listing(&dir),
-        vec!["report.json".to_string()],
-        "neither the stale nor the new staging file survives"
+        before,
+        "the write cleans up its unique staging file and leaves unrelated files"
     );
+    assert_eq!(fs::read_to_string(&stale).unwrap(), "{\"truncated\": ");
     fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn a_stale_staging_file_is_overwritten_not_appended_to_on_success() {
+fn a_stale_tmp_sibling_does_not_affect_a_successful_write() {
     let dir = temp_dir("stale-then-succeed");
     let target = dir.join("report.json");
     fs::write(&target, "previous report\n").unwrap();
-    // Longer than the new content: appending to it, or writing over only its
-    // prefix, would leave stale bytes in the renamed report.
-    fs::write(
-        dir.join("report.json.tmp"),
-        "stale staging bytes from a crashed run, much longer than the new report",
-    )
-    .unwrap();
+    let stale = dir.join("report.json.tmp");
+    fs::write(&stale, "stale staging bytes from a crashed run").unwrap();
+    let before = temp_files(&dir);
 
     atomic_write_report(&target, "new\n").expect("a stale staging file does not block a write");
 
     assert_eq!(fs::read_to_string(&target).unwrap(), "new\n");
-    assert_no_orphaned_temp(&dir);
+    assert_eq!(
+        temp_files(&dir),
+        before,
+        "the new unique staging file is gone and the stale file was not used"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn a_staging_path_that_cannot_be_opened_fails_before_the_destination_is_touched() {
+fn a_legacy_tmp_blocker_is_not_touched_by_a_unique_staging_write() {
     let dir = temp_dir("staging-blocked");
     let target = dir.join("report.json");
     fs::write(&target, "original report\n").unwrap();
-    // Occupy the staging name with a directory, so creating the `.tmp` file
-    // — the very first I/O step — fails.
+    // A directory occupying the old fixed `.tmp` name is unrelated to the
+    // unique staging path, so the write succeeds and leaves it in place.
     let blocker = dir.join("report.json.tmp");
     fs::create_dir(&blocker).unwrap();
     fs::write(blocker.join("unrelated.txt"), "not the writer's").unwrap();
 
-    let err = atomic_write_report(&target, "replacement\n")
-        .expect_err("the staging file cannot be created");
+    atomic_write_report(&target, "replacement\n")
+        .expect("a unique staging path is independent of legacy .tmp");
 
-    assert!(
-        err.to_string().contains("failed to write report to"),
-        "actionable error, got: {err}"
-    );
-    assert_eq!(
-        fs::read_to_string(&target).unwrap(),
-        "original report\n",
-        "the destination keeps its previous bytes when staging fails"
-    );
-    // Cleanup is limited to a staging *file*: a directory the writer did not
-    // create is never removed, and nothing inside it is touched.
-    assert!(blocker.is_dir(), "the cleanup must not delete a directory");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "replacement\n");
+    assert!(blocker.is_dir(), "an unrelated directory is not deleted");
     assert_eq!(
         fs::read_to_string(blocker.join("unrelated.txt")).unwrap(),
         "not the writer's"
@@ -360,7 +369,11 @@ fn a_failure_for_one_destination_leaves_a_neighbouring_report_alone() {
 
     atomic_write_report(&target, "x").expect_err("the rename fails");
 
-    assert_no_orphaned_temp(&dir);
+    assert_eq!(
+        temp_files(&dir),
+        vec!["other.json.tmp".to_string()],
+        "only the neighbour's staging file remains"
+    );
     assert_eq!(
         fs::read_to_string(&neighbour).unwrap(),
         "neighbour report\n"

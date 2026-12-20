@@ -1,0 +1,10 @@
+﻿id = "conformance-invalid-xdr-utf8-bom"
+protocol = 28
+surface = "xdr"
+category = "conformance"
+description = "Rejected UTF-8 BOM before the first key."
+source_reference = "CAP-0083"
+
+type = "StellarValue"
+kind = "decode-success"
+value_base64 = "AAAAAA=="

@@ -14,8 +14,108 @@ fn surface_cell(results: &[&canary_core::CompatibilityResult]) -> &'static str {
         "❌ Fail"
     } else if results.iter().any(|r| r.status == Status::Warning) {
         "⚠️ Warning"
+    } else if results.iter().all(|r| r.status == Status::Skipped) {
+        "⏭️ Skipped"
     } else {
         "✅ Pass"
+    }
+}
+
+/// Maximum size, in bytes, of Markdown output for a GitHub Actions step
+/// summary. `$GITHUB_STEP_SUMMARY` rejects files larger than 1 MiB.
+pub const MARKDOWN_STEP_SUMMARY_MAX_BYTES: usize = 1024 * 1024;
+
+/// The notice appended when output is cut to fit the size limit.
+fn omitted_notice(omitted: usize) -> String {
+    format!("... ({omitted} more omitted)\n")
+}
+
+/// Appends a `... (N more omitted)` notice while keeping at least `reserve`
+/// bytes free under `limit`. If the notice does not fit, whole trailing
+/// lines are dropped to make room, so no line is cut in half.
+fn push_notice(out: &mut String, limit: usize, omitted: usize, reserve: usize) {
+    if omitted == 0 {
+        return;
+    }
+    let notice = omitted_notice(omitted);
+    let budget = limit.saturating_sub(reserve);
+    if out.len() + notice.len() > budget {
+        let target = budget.saturating_sub(notice.len());
+        let mut cut = target.min(out.len());
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let cut = out[..cut].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        out.truncate(cut);
+    }
+    if out.len() + notice.len() + reserve <= limit {
+        out.push_str(&notice);
+    }
+}
+
+/// Appends a Markdown section of result entries while the output stays
+/// within `limit` bytes. Lines that do not fit are counted and replaced by a
+/// single `... (N more omitted)` notice, so a table or bullet list is never
+/// cut in the middle of a line.
+fn push_issue_section(
+    out: &mut String,
+    limit: usize,
+    heading: &str,
+    entries: &[&canary_core::CompatibilityResult],
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let header = format!("\n### {heading}\n");
+    if out.len() + header.len() > limit {
+        return;
+    }
+    out.push_str(&header);
+
+    let mut omitted = 0usize;
+    for entry in entries {
+        let bullet = format!(
+            "\n- **{}**: {}\n",
+            markdown_text(&entry.test_id),
+            markdown_text(&entry.summary)
+        );
+        if out.len() + bullet.len() > limit {
+            omitted += 1;
+            if let Some(details) = &entry.details {
+                omitted += details.lines().count();
+            }
+            continue;
+        }
+        out.push_str(&bullet);
+        if let Some(details) = &entry.details {
+            for line in details.lines() {
+                let line_text = format!("  - {}\n", markdown_text(line));
+                if out.len() + line_text.len() > limit {
+                    omitted += 1;
+                } else {
+                    out.push_str(&line_text);
+                }
+            }
+        }
+    }
+    push_notice(out, limit, omitted, 0);
+}
+
+/// Hard-truncates `out` at a UTF-8 character boundary when an essential
+/// skeleton (e.g. under a tiny configured limit) already exceeds `limit`.
+fn enforce_limit(out: &mut String, limit: usize) {
+    if out.len() <= limit {
+        return;
+    }
+    let notice = "\n... (truncated)\n";
+    let budget = limit.saturating_sub(notice.len());
+    let mut cut = budget.min(out.len());
+    while !out.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    out.truncate(cut);
+    if out.len() + notice.len() <= limit {
+        out.push_str(notice);
     }
 }
 
@@ -28,7 +128,8 @@ fn surface_cell(results: &[&canary_core::CompatibilityResult]) -> &'static str {
 /// inline construct is backslash-escaped, the three HTML-significant
 /// characters become entities (a backslash does not neutralise them in
 /// every renderer), and CR/LF collapse to a single space so the surrounding
-/// report layout is unchanged. Backslash is handled first, so an escape a
+/// report layout is unchanged. Pipes are backslash-escaped so report text
+/// cannot break a Markdown table. Backslash is handled first, so an escape a
 /// report value already carried stays literal text instead of becoming an
 /// escape introducer.
 fn markdown_text(text: &str) -> String {
@@ -36,7 +137,7 @@ fn markdown_text(text: &str) -> String {
     for character in text.chars() {
         match character {
             '\\' => out.push_str("\\\\"),
-            '`' | '*' | '_' | '[' | ']' | '~' => {
+            '`' | '*' | '_' | '[' | ']' | '~' | '|' => {
                 out.push('\\');
                 out.push(character);
             }
@@ -77,6 +178,17 @@ impl MarkdownReporter {
     ///
     /// A formatted Markdown [`String`], ready to be rendered in a GitHub job summary or terminal log.
     pub fn render(input: &ReportInput) -> String {
+        Self::render_with_limit(input, MARKDOWN_STEP_SUMMARY_MAX_BYTES)
+    }
+
+    /// Renders like [`MarkdownReporter::render`], but keeps the output at or
+    /// below `max_bytes` bytes.
+    ///
+    /// The header, surface table, verdict and cache notice are always kept.
+    /// Optional sections (failures, warnings, skipped details) drop trailing
+    /// entries that do not fit and end with a `... (N more omitted)` notice,
+    /// so Markdown tables and lists are never cut mid-line.
+    pub fn render_with_limit(input: &ReportInput, max_bytes: usize) -> String {
         let mut out = String::new();
 
         let _ = writeln!(out, "## Stellar Protocol Canary");
@@ -115,40 +227,39 @@ impl MarkdownReporter {
             .iter()
             .filter(|r| matches!(r.status, Status::Fail | Status::Error))
             .collect();
-        if !failures.is_empty() {
-            let _ = writeln!(out);
-            let _ = writeln!(out, "### Failures");
-            for failure in failures {
-                let _ = writeln!(out);
-                let _ = writeln!(
-                    out,
-                    "- **{}**: {}",
-                    markdown_text(&failure.test_id),
-                    markdown_text(&failure.summary)
-                );
-                if let Some(details) = &failure.details {
-                    for line in details.lines() {
-                        let _ = writeln!(out, "  - {}", markdown_text(line));
-                    }
-                }
-            }
-        }
+        push_issue_section(&mut out, max_bytes, "Failures", &failures);
+
+        let warnings: Vec<_> = input
+            .results
+            .iter()
+            .filter(|r| r.status == Status::Warning)
+            .collect();
+        push_issue_section(&mut out, max_bytes, "Warnings", &warnings);
 
         if !input.skipped.is_empty() {
-            let _ = writeln!(out);
-            let _ = writeln!(out, "Skipped {} fixture(s).", input.skipped.len());
-            if input.verbose {
-                for skip in &input.skipped {
-                    let _ = writeln!(
-                        out,
-                        "- **{}**: {}",
-                        markdown_text(&skip.fixture_id),
-                        markdown_text(&skip.reason)
-                    );
+            let section = format!("\nSkipped {} fixture(s).\n", input.skipped.len());
+            if out.len() + section.len() <= max_bytes {
+                out.push_str(&section);
+                if input.verbose {
+                    let mut omitted = 0usize;
+                    for skip in &input.skipped {
+                        let line = format!(
+                            "- **{}**: {}\n",
+                            markdown_text(&skip.fixture_id),
+                            markdown_text(&skip.reason)
+                        );
+                        if out.len() + line.len() <= max_bytes {
+                            out.push_str(&line);
+                        } else {
+                            omitted += 1;
+                        }
+                    }
+                    push_notice(&mut out, max_bytes, omitted, 0);
                 }
             }
         }
 
+        enforce_limit(&mut out, max_bytes);
         out
     }
 }
@@ -204,9 +315,11 @@ fn state_label(state: State) -> &'static str {
 /// Escapes report-supplied text for one GitHub table cell.
 ///
 /// GitHub Flavored Markdown reads a raw `|` as a column division and treats
-/// line breaks as the end of the row, so both are neutralised: pipes are
-/// backslash-escaped and carriage returns / line feeds collapse away.
-/// Backslashes are escaped first, or the pipe escaping would double every
+/// line breaks as the end of the row, so pipes are backslash-escaped and
+/// carriage returns / line feeds collapse away. HTML-significant characters
+/// become entities so raw HTML cannot be injected, and Markdown formatting
+/// characters are backslash-escaped so table cells stay literal text.
+/// Backslashes are escaped first, or the other escapes would double every
 /// escape a report already carried.
 fn comparison_cell(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -214,6 +327,13 @@ fn comparison_cell(text: &str) -> String {
         match character {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '`' | '*' | '_' | '[' | ']' | '~' => {
+                out.push('\\');
+                out.push(character);
+            }
             '\n' | '\r' => {}
             other => out.push(other),
         }
@@ -240,6 +360,17 @@ impl MarkdownReporter {
     /// println!("{text}");
     /// ```
     pub fn render_comparison(comparison: &Comparison) -> String {
+        Self::render_comparison_with_limit(comparison, MARKDOWN_STEP_SUMMARY_MAX_BYTES)
+    }
+
+    /// Renders a comparison like
+    /// [`MarkdownReporter::render_comparison`], but keeps the output at or
+    /// below `max_bytes` bytes.
+    ///
+    /// The verdict, summary tables and side metadata are always kept. Table
+    /// rows that do not fit are dropped whole (never cut mid-row) and counted
+    /// in a `... (N more omitted)` notice.
+    pub fn render_comparison_with_limit(comparison: &Comparison, max_bytes: usize) -> String {
         let mut out = String::new();
         let summary = &comparison.summary;
 
@@ -317,67 +448,87 @@ impl MarkdownReporter {
         }
 
         if !changed.is_empty() {
-            let _ = writeln!(out, "| Surface | Check | Was | Now | Outcome |");
-            let _ = writeln!(out, "|---|---|---|---|---|");
-            for entry in &changed {
-                let _ = writeln!(
-                    out,
-                    "| {} | {} | {} | {} | {} |",
-                    comparison_cell(&entry.surface),
-                    comparison_cell(&entry.id),
-                    state_label(entry.from),
-                    state_label(entry.to),
-                    classification_cell(entry.classification)
-                );
+            let header = "| Surface | Check | Was | Now | Outcome |\n|---|---|---|---|---|\n";
+            if out.len() + header.len() <= max_bytes {
+                out.push_str(header);
+                let mut omitted = 0usize;
+                for entry in &changed {
+                    let row = format!(
+                        "| {} | {} | {} | {} | {} |\n",
+                        comparison_cell(&entry.surface),
+                        comparison_cell(&entry.id),
+                        state_label(entry.from),
+                        state_label(entry.to),
+                        classification_cell(entry.classification)
+                    );
+                    if out.len() + row.len() <= max_bytes {
+                        out.push_str(&row);
+                    } else {
+                        omitted += 1;
+                    }
+                }
+                push_notice(&mut out, max_bytes, omitted, 1);
+                let _ = writeln!(out);
+            } else {
+                push_notice(&mut out, max_bytes, changed.len(), 0);
             }
-            let _ = writeln!(out);
         }
 
         if !unchanged.is_empty() {
-            let _ = writeln!(out, "<details>");
-            let _ = writeln!(
-                out,
-                "<summary>{} check(s) unchanged</summary>",
+            let open = format!(
+                "<details>\n<summary>{} check(s) unchanged</summary>\n\n| Surface | Check | Was | Now |\n|---|---|---|---|\n",
                 unchanged.len()
             );
-            let _ = writeln!(out);
-            let _ = writeln!(out, "| Surface | Check | Was | Now |");
-            let _ = writeln!(out, "|---|---|---|---|");
-            for entry in &unchanged {
-                let _ = writeln!(
-                    out,
-                    "| {} | {} | {} | {} |",
-                    comparison_cell(&entry.surface),
-                    comparison_cell(&entry.id),
-                    state_label(entry.from),
-                    state_label(entry.to)
-                );
+            if out.len() + open.len() + "</details>\n\n".len() <= max_bytes {
+                out.push_str(&open);
+                let mut omitted = 0usize;
+                let closing = "</details>\n\n";
+                for entry in &unchanged {
+                    let row = format!(
+                        "| {} | {} | {} | {} |\n",
+                        comparison_cell(&entry.surface),
+                        comparison_cell(&entry.id),
+                        state_label(entry.from),
+                        state_label(entry.to)
+                    );
+                    if out.len() + row.len() + closing.len() <= max_bytes {
+                        out.push_str(&row);
+                    } else {
+                        omitted += 1;
+                    }
+                }
+                push_notice(&mut out, max_bytes, omitted, closing.len());
+                out.push_str(closing);
+            } else {
+                push_notice(&mut out, max_bytes, unchanged.len(), 0);
             }
-            let _ = writeln!(out, "</details>");
-            let _ = writeln!(out);
         }
 
         if !comparison.missing.is_empty() {
-            let _ = writeln!(out, "### Lost coverage");
-            let _ = writeln!(out);
-            let _ = writeln!(
-                out,
-                "These checks passed in the baseline and do not run in the current report:"
-            );
-            let _ = writeln!(out);
-            let _ = writeln!(out, "| Surface | Check |");
-            let _ = writeln!(out, "|---|---|");
-            for missing in &comparison.missing {
-                let _ = writeln!(
-                    out,
-                    "| {} | {} |",
-                    comparison_cell(&missing.surface),
-                    comparison_cell(&missing.id)
-                );
+            let header = "### Lost coverage\n\nThese checks passed in the baseline and do not run in the current report:\n\n| Surface | Check |\n|---|---|\n";
+            if out.len() + header.len() <= max_bytes {
+                out.push_str(header);
+                let mut omitted = 0usize;
+                for missing in &comparison.missing {
+                    let row = format!(
+                        "| {} | {} |\n",
+                        comparison_cell(&missing.surface),
+                        comparison_cell(&missing.id)
+                    );
+                    if out.len() + row.len() <= max_bytes {
+                        out.push_str(&row);
+                    } else {
+                        omitted += 1;
+                    }
+                }
+                push_notice(&mut out, max_bytes, omitted, 1);
+                let _ = writeln!(out);
+            } else {
+                push_notice(&mut out, max_bytes, comparison.missing.len(), 0);
             }
-            let _ = writeln!(out);
         }
 
+        enforce_limit(&mut out, max_bytes);
         out
     }
 }
@@ -521,6 +672,20 @@ mod tests {
     }
 
     #[test]
+    fn pipes_and_table_and_html_metacharacters_are_escaped() {
+        assert_eq!(
+            markdown_text("a|b"),
+            "a\\|b",
+            "pipes in report text must not divide a table cell"
+        );
+        assert_eq!(
+            comparison_cell("<b>*x*</b>|a`b`_c_[d]_~e~&f"),
+            "&lt;b&gt;\\*x\\*&lt;/b&gt;\\|a\\`b\\`\\_c\\_\\[d\\]\\_\\~e\\~&amp;f",
+            "comparison cells must neutralise HTML and Markdown metacharacters"
+        );
+    }
+
+    #[test]
     fn verbose_skip_reasons_are_escaped_too() {
         let mut input = base_input(vec![], PolicyDecision::Pass);
         input.verbose = true;
@@ -535,6 +700,74 @@ mod tests {
             text.contains("- **p28-soroban-&lt;1&gt;**: needs \\`x\\` &amp; \\*y\\* second line"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn skipped_only_surface_is_not_reported_as_pass() {
+        let input = base_input(
+            vec![
+                result("p28-xdr-1", Surface::Xdr, Status::Pass),
+                result("p28-soroban-1", Surface::Soroban, Status::Skipped),
+                result("p28-soroban-2", Surface::Soroban, Status::Skipped),
+            ],
+            PolicyDecision::Pass,
+        );
+        let text = MarkdownReporter::render(&input);
+        assert!(text.contains("| XDR | ✅ Pass |"), "{text}");
+        assert!(text.contains("| Soroban | ⏭️ Skipped |"), "{text}");
+        assert!(!text.contains("| Soroban | ✅ Pass |"), "{text}");
+    }
+
+    #[test]
+    fn warnings_render_summary_and_details_section() {
+        let mut warning = result("p28-rpc-1", Surface::Rpc, Status::Warning);
+        warning.summary = "deprecated method".into();
+        warning.details = Some("first warning line\nsecond warning line".into());
+        let input = base_input(vec![warning], PolicyDecision::Warning);
+        let text = MarkdownReporter::render(&input);
+        assert!(text.contains("| RPC | ⚠️ Warning |"), "{text}");
+        assert!(text.contains("### Warnings"), "{text}");
+        assert!(
+            text.contains("- **p28-rpc-1**: deprecated method"),
+            "{text}"
+        );
+        assert!(text.contains("  - first warning line"), "{text}");
+        assert!(text.contains("  - second warning line"), "{text}");
+    }
+
+    #[test]
+    fn render_with_limit_truncates_details_and_labels_unmarked_omissions() {
+        let mut failing = result("p28-xdr-1", Surface::Xdr, Status::Fail);
+        failing.details = Some(
+            (0..200)
+                .map(|i| format!("detail line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let input = base_input(vec![failing], PolicyDecision::Fail);
+        let limit = 512;
+        let text = MarkdownReporter::render_with_limit(&input, limit);
+        assert!(text.len() <= limit, "{} > {limit}", text.len());
+        assert!(text.starts_with("## Stellar Protocol Canary"), "{text}");
+        assert!(text.contains("| XDR | ❌ Fail |"), "{text}");
+        assert!(text.contains("**Result: FAIL**"), "{text}");
+        assert!(text.contains("more omitted)"), "{text}");
+    }
+
+    #[test]
+    fn large_report_stays_within_the_step_summary_limit() {
+        let results: Vec<_> = (0..20_000)
+            .map(|i| {
+                let mut r = result(&format!("p28-xdr-{i}"), Surface::Xdr, Status::Fail);
+                r.details = Some("x".repeat(200));
+                r
+            })
+            .collect();
+        let input = base_input(results, PolicyDecision::Fail);
+        let text = MarkdownReporter::render(&input);
+        assert!(text.len() <= MARKDOWN_STEP_SUMMARY_MAX_BYTES);
+        assert!(text.contains("**Result: FAIL**"));
+        assert!(text.contains("more omitted)"));
     }
 
     #[test]
@@ -808,6 +1041,31 @@ mod tests {
             assert!(text.contains("_The current report is empty"), "{text}");
             assert!(text.contains("| Regressed | 0 |"), "{text}");
             assert!(!text.contains("**❌ Regressed**"), "{text}");
+        }
+
+        #[test]
+        fn comparison_output_stays_within_a_byte_limit_without_broken_rows() {
+            let many: Vec<_> = (0..2000)
+                .map(|i| result(&format!("rpc-check-{i}"), Surface::Rpc, Status::Pass))
+                .collect();
+            let baseline = report(many.clone());
+            let mut current_results = many;
+            current_results[0].status = Status::Fail;
+            let current = report(current_results);
+            let comparison = compare(&baseline, &current, CompareOptions::default()).unwrap();
+            let limit = 4096;
+            let text = MarkdownReporter::render_comparison_with_limit(&comparison, limit);
+            assert!(text.len() <= limit, "{} > {limit}", text.len());
+            assert!(text.contains("Report comparison"), "{text}");
+            assert!(text.contains("| **Regressed** | **1** |"), "{text}");
+            assert!(text.contains("more omitted)"), "{text}");
+            for line in text.lines().filter(|l| l.starts_with('|')) {
+                assert!(line.ends_with('|'), "broken table row: {line}");
+            }
+            assert_eq!(
+                text.matches("<details>").count(),
+                text.matches("</details>").count()
+            );
         }
 
         #[test]

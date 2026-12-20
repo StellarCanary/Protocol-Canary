@@ -1,0 +1,10 @@
+id = "conformance-valid-xdr-crlf"
+protocol = 28
+surface = "xdr"
+category = "conformance"
+description = "Accepted XDR fixture with CRLF line endings."
+source_reference = "CAP-0083"
+
+type = "StellarValue"
+kind = "decode-success"
+value_base64 = "AAAAAA=="

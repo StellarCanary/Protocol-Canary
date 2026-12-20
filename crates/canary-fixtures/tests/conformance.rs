@@ -112,10 +112,11 @@ fn parse_surface(loaded: &LoadedFixture) -> Result<(), Rejection> {
 
 /// The loader class a rejected vector is expected to fail in.
 ///
-/// TOML syntax errors happen before a surface is known; every other vector
-/// must be refused by the surface parser named in the manifest.
-fn expected_class(id: &str) -> RejectionClass {
-    if id == "invalid-xdr-toml-syntax" {
+/// TOML syntax errors, unsafe payload references and blank ids happen before
+/// a surface is known; every other vector must be refused by the surface
+/// parser named in the manifest.
+fn expected_class(id: &str, error_code: &str) -> RejectionClass {
+    if id == "invalid-xdr-toml-syntax" || matches!(error_code, "unsafe-reference" | "empty-id") {
         RejectionClass::Loader
     } else if id.starts_with("invalid-xdr-") {
         RejectionClass::Xdr
@@ -134,6 +135,8 @@ fn expected_class(id: &str) -> RejectionClass {
 fn expected_fragments(error_code: &str) -> &'static [&'static str] {
     match error_code {
         "invalid-toml" => &["failed to parse fixture file"],
+        "unsafe-reference" => &["has an unsafe", "escapes the fixture directory"],
+        "empty-id" => &["empty id"],
         "missing-required-field" => &["missing required"],
         "invalid-base64" => &["is not valid base64"],
         "missing-conditional-field" => &["expected_base64", "missing required"],
@@ -359,7 +362,7 @@ fn every_rejected_vector_is_rejected_for_the_declared_reason() {
         let rejection = rejection_for(&root().join(&vector.path));
         assert_eq!(
             rejection.class(),
-            expected_class(&vector.id),
+            expected_class(&vector.id, &vector.error_code),
             "{} was rejected by the wrong layer: {}",
             vector.id,
             rejection.message()

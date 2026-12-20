@@ -8,15 +8,12 @@
 //! happened to finish first.
 
 use canary_core::{
-    CanaryError, CompatibilityResult, ExecutionContext, FixtureMetadata, ProtocolVersion, Status,
-    Surface,
+    CompatibilityResult, ExecutionContext, FixtureMetadata, ProtocolVersion, Status, Surface,
 };
-use canary_rpc::{HttpRpcClient, RetryPolicy, RpcFixture};
-use canary_soroban::SorobanFixture;
+use canary_rpc::{HttpRpcClient, RetryPolicy, RpcFixture, RpcRunner};
+use canary_soroban::{SorobanFixture, SorobanRunner};
 use canary_xdr::{DefaultXdrRunner, XdrFixture, XdrRunner};
 use futures::stream::{self, StreamExt};
-use std::future::Future;
-use std::pin::Pin;
 
 use crate::scheduler::CompatibilityPlan;
 
@@ -24,6 +21,42 @@ use crate::scheduler::CompatibilityPlan;
 /// surface-grouped order: all XDR results, then all RPC results, then all
 /// Soroban results, each in the fixture's original planned order.
 pub async fn execute(
+    plan: &CompatibilityPlan,
+    context: &ExecutionContext,
+    rpc_endpoint: &str,
+) -> Vec<CompatibilityResult> {
+    execute_with_cancel(plan, context, rpc_endpoint, std::future::pending()).await
+}
+
+/// Runs every fixture like [`execute`], but stops in-flight work as soon as
+/// `cancel` resolves and returns an empty result list.
+pub async fn execute_with_cancel<C: std::future::Future<Output = ()>>(
+    plan: &CompatibilityPlan,
+    context: &ExecutionContext,
+    rpc_endpoint: &str,
+    cancel: C,
+) -> Vec<CompatibilityResult> {
+    let run = execute_inner(plan, context, rpc_endpoint);
+    let run = std::pin::pin!(run);
+    let cancel = std::pin::pin!(cancel);
+    match futures::future::select(run, cancel).await {
+        futures::future::Either::Left((results, _)) => results,
+        futures::future::Either::Right(_) => Vec::new(),
+    }
+}
+
+/// Runs every fixture like [`execute`], but stops in-flight work when
+/// `deadline` elapses and returns an empty result list.
+pub async fn execute_with_deadline(
+    plan: &CompatibilityPlan,
+    context: &ExecutionContext,
+    rpc_endpoint: &str,
+    deadline: std::time::Duration,
+) -> Vec<CompatibilityResult> {
+    execute_with_cancel(plan, context, rpc_endpoint, tokio::time::sleep(deadline)).await
+}
+
+async fn execute_inner(
     plan: &CompatibilityPlan,
     context: &ExecutionContext,
     rpc_endpoint: &str,
@@ -42,8 +75,9 @@ pub async fn execute(
         ));
 
     let mut results = run_xdr(&plan.xdr, context);
-    results.extend(run_rpc(&plan.rpc, context, client.clone(), concurrency).await);
-    results.extend(run_soroban(&plan.soroban, context, client, concurrency).await);
+    let (rpc, soroban) = run_network(&plan.rpc, &plan.soroban, context, client, concurrency).await;
+    results.extend(rpc);
+    results.extend(soroban);
     results
 }
 
@@ -84,105 +118,110 @@ pub fn run_xdr_with<R: XdrRunner>(
         .collect()
 }
 
-trait SurfaceFixture {
-    fn metadata(&self) -> &FixtureMetadata;
-}
-
-impl SurfaceFixture for RpcFixture {
-    fn metadata(&self) -> &FixtureMetadata {
-        &self.metadata
-    }
-}
-
-impl SurfaceFixture for SorobanFixture {
-    fn metadata(&self) -> &FixtureMetadata {
-        &self.metadata
-    }
-}
-
-trait SurfaceRun<T: SurfaceFixture>: Sync {
-    fn run<'a>(
-        &'a self,
-        fixture: &'a T,
-        context: &'a ExecutionContext,
-    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>>;
-}
-
-impl SurfaceRun<RpcFixture> for canary_rpc::DefaultRpcRunner<HttpRpcClient> {
-    fn run<'a>(
-        &'a self,
+enum SurfaceTask<'a> {
+    Rpc {
+        index: usize,
         fixture: &'a RpcFixture,
-        context: &'a ExecutionContext,
-    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>> {
-        Box::pin(canary_rpc::RpcRunner::run(self, fixture, context))
-    }
-}
-
-impl SurfaceRun<SorobanFixture> for canary_soroban::DefaultSorobanRunner<HttpRpcClient> {
-    fn run<'a>(
-        &'a self,
+    },
+    Soroban {
+        index: usize,
         fixture: &'a SorobanFixture,
-        context: &'a ExecutionContext,
-    ) -> Pin<Box<dyn Future<Output = Result<CompatibilityResult, CanaryError>> + Send + 'a>> {
-        Box::pin(canary_soroban::SorobanRunner::run(self, fixture, context))
-    }
+    },
 }
 
-async fn run_surfaces<T, R>(
-    fixtures: &[T],
-    context: &ExecutionContext,
-    surface: Surface,
-    concurrency: usize,
-    runner: &R,
-) -> Vec<CompatibilityResult>
-where
-    T: SurfaceFixture + Sync,
-    R: SurfaceRun<T>,
-{
-    let mut indexed: Vec<(usize, CompatibilityResult)> = stream::iter(fixtures.iter().enumerate())
-        .map(|(index, fixture)| async move {
-            let cache_key = cache_key(context, fixture.metadata());
-            if let Some(cached) = context.cache.get(&cache_key, surface) {
-                return (index, cached);
-            }
+enum SurfaceResult {
+    Rpc(usize, CompatibilityResult),
+    Soroban(usize, CompatibilityResult),
+}
 
-            let result = runner.run(fixture, context).await.unwrap_or_else(|e| {
-                error_result(
-                    &fixture.metadata().id,
-                    fixture.metadata().protocol,
-                    surface,
-                    &e.to_string(),
-                )
-            });
-            let _ = context.cache.put(&cache_key, surface, &result);
-            (index, result)
+/// Runs RPC and Soroban fixtures concurrently under one shared
+/// `max_concurrency` budget, then restores each surface's fixture order.
+async fn run_network(
+    rpc_fixtures: &[RpcFixture],
+    soroban_fixtures: &[SorobanFixture],
+    context: &ExecutionContext,
+    client: HttpRpcClient,
+    concurrency: usize,
+) -> (Vec<CompatibilityResult>, Vec<CompatibilityResult>) {
+    let rpc_runner = canary_rpc::DefaultRpcRunner::new(client.clone());
+    let soroban_runner = canary_soroban::DefaultSorobanRunner::new(client);
+
+    let tasks = rpc_fixtures
+        .iter()
+        .enumerate()
+        .map(|(index, fixture)| SurfaceTask::Rpc { index, fixture })
+        .chain(
+            soroban_fixtures
+                .iter()
+                .enumerate()
+                .map(|(index, fixture)| SurfaceTask::Soroban { index, fixture }),
+        );
+
+    let completed: Vec<SurfaceResult> = stream::iter(tasks)
+        .map(|task| {
+            let rpc_runner = &rpc_runner;
+            let soroban_runner = &soroban_runner;
+            async move {
+                match task {
+                    SurfaceTask::Rpc { index, fixture } => {
+                        let cache_key = cache_key(context, &fixture.metadata);
+                        if let Some(cached) = context.cache.get(&cache_key, Surface::Rpc) {
+                            return SurfaceResult::Rpc(index, cached);
+                        }
+
+                        let result = rpc_runner.run(fixture, context).await.unwrap_or_else(|e| {
+                            error_result(
+                                &fixture.metadata.id,
+                                fixture.metadata.protocol,
+                                Surface::Rpc,
+                                &e.to_string(),
+                            )
+                        });
+                        let _ = context.cache.put(&cache_key, Surface::Rpc, &result);
+                        SurfaceResult::Rpc(index, result)
+                    }
+                    SurfaceTask::Soroban { index, fixture } => {
+                        let cache_key = cache_key(context, &fixture.metadata);
+                        if let Some(cached) = context.cache.get(&cache_key, Surface::Soroban) {
+                            return SurfaceResult::Soroban(index, cached);
+                        }
+
+                        let result =
+                            soroban_runner
+                                .run(fixture, context)
+                                .await
+                                .unwrap_or_else(|e| {
+                                    error_result(
+                                        &fixture.metadata.id,
+                                        fixture.metadata.protocol,
+                                        Surface::Soroban,
+                                        &e.to_string(),
+                                    )
+                                });
+                        let _ = context.cache.put(&cache_key, Surface::Soroban, &result);
+                        SurfaceResult::Soroban(index, result)
+                    }
+                }
+            }
         })
         .buffer_unordered(concurrency)
         .collect()
         .await;
 
-    indexed.sort_by_key(|(index, _)| *index);
-    indexed.into_iter().map(|(_, result)| result).collect()
-}
-
-async fn run_rpc(
-    fixtures: &[RpcFixture],
-    context: &ExecutionContext,
-    client: HttpRpcClient,
-    concurrency: usize,
-) -> Vec<CompatibilityResult> {
-    let runner = canary_rpc::DefaultRpcRunner::new(client);
-    run_surfaces(fixtures, context, Surface::Rpc, concurrency, &runner).await
-}
-
-async fn run_soroban(
-    fixtures: &[SorobanFixture],
-    context: &ExecutionContext,
-    client: HttpRpcClient,
-    concurrency: usize,
-) -> Vec<CompatibilityResult> {
-    let runner = canary_soroban::DefaultSorobanRunner::new(client);
-    run_surfaces(fixtures, context, Surface::Soroban, concurrency, &runner).await
+    let mut rpc: Vec<(usize, CompatibilityResult)> = Vec::with_capacity(rpc_fixtures.len());
+    let mut soroban: Vec<(usize, CompatibilityResult)> = Vec::with_capacity(soroban_fixtures.len());
+    for result in completed {
+        match result {
+            SurfaceResult::Rpc(index, result) => rpc.push((index, result)),
+            SurfaceResult::Soroban(index, result) => soroban.push((index, result)),
+        }
+    }
+    rpc.sort_by_key(|(index, _)| *index);
+    soroban.sort_by_key(|(index, _)| *index);
+    (
+        rpc.into_iter().map(|(_, result)| result).collect(),
+        soroban.into_iter().map(|(_, result)| result).collect(),
+    )
 }
 
 fn error_result(
@@ -658,5 +697,131 @@ mod tests {
         let mut context = uncached_context();
         context.protocol = ProtocolVersion(29);
         assert_ne!(cache_key(&context, &fixture.metadata), base, "target");
+    }
+    #[tokio::test]
+    async fn cancellation_stops_in_flight_execution_promptly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
+                    }))
+                    .set_delay(std::time::Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+
+        let mut plan = CompatibilityPlan::default();
+        plan.rpc.push(rpc_fixture("cancel-me", "get-network"));
+
+        let context = uncached_context();
+        let cancel = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
+        let started = std::time::Instant::now();
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            execute_with_cancel(&plan, &context, &server.uri(), cancel),
+        )
+        .await
+        .expect("cancellation must stop the run promptly");
+        let _ = context.cache.clear();
+
+        assert!(results.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn per_run_deadline_stops_in_flight_execution_promptly() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
+                    }))
+                    .set_delay(std::time::Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+
+        let mut plan = CompatibilityPlan::default();
+        plan.rpc.push(rpc_fixture("deadline-me", "get-network"));
+        let context = uncached_context();
+        let started = std::time::Instant::now();
+        let results = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            execute_with_deadline(
+                &plan,
+                &context,
+                &server.uri(),
+                std::time::Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("the deadline must stop the run promptly");
+        let _ = context.cache.clear();
+
+        assert!(results.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn rpc_and_soroban_run_concurrently_under_one_budget_and_keep_order() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::body_string_contains("getNetwork"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
+                    }))
+                    .set_delay(std::time::Duration::from_millis(400)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(wiremock::matchers::body_string_contains(
+            "simulateTransaction",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": { "latestLedger": 1000, "transactionData": "AAAA" }
+                }))
+                .set_delay(std::time::Duration::from_millis(400)),
+        )
+        .mount(&server)
+        .await;
+
+        let mut plan = CompatibilityPlan::default();
+        plan.rpc.push(rpc_fixture("r", "get-network"));
+        plan.soroban.push(soroban_fixture("s", 1));
+        let mut context = uncached_context();
+        context.options.max_concurrency = 2;
+
+        let started = std::time::Instant::now();
+        let results = execute(&plan, &context, &server.uri()).await;
+        let elapsed = started.elapsed();
+        let _ = context.cache.clear();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].test_id, "r");
+        assert_eq!(results[0].surface, Surface::Rpc);
+        assert_eq!(results[1].test_id, "s");
+        assert_eq!(results[1].surface, Surface::Soroban);
+        assert!(
+            elapsed < std::time::Duration::from_millis(700),
+            "RPC and Soroban should overlap under max_concurrency = 2; took {elapsed:?}"
+        );
     }
 }

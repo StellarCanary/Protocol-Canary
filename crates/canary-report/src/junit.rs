@@ -149,8 +149,16 @@ impl JUnitReporter {
     /// test cases in their surface's suite, with the skip reason as the
     /// `<skipped>` message.
     pub fn render(input: &ReportInput) -> String {
-        let mut suites = String::new();
+        let mut out = Vec::new();
+        Self::write_to(input, &mut out).expect("writing JUnit XML to memory cannot fail");
+        String::from_utf8(out).expect("JUnit XML is valid UTF-8")
+    }
+
+    /// Streams the same JUnit XML bytes as [`render`](JUnitReporter::render)
+    /// directly to `writer`, without building the whole report in memory.
+    pub fn write_to(input: &ReportInput, mut writer: impl std::io::Write) -> std::io::Result<()> {
         let mut totals = Counts::default();
+        let mut surfaces = Vec::new();
 
         for surface in SURFACE_ORDER {
             let results: Vec<_> = input.results_for(surface).collect();
@@ -163,13 +171,9 @@ impl JUnitReporter {
                 continue;
             }
 
-            let classname = format!("stellar-canary.{surface}");
             let mut counts = Counts::default();
-            let mut cases = String::new();
-
-            for result in results {
-                let outcome = Outcome::of(result.status);
-                match outcome {
+            for result in &results {
+                match Outcome::of(result.status) {
                     Outcome::Pass => {}
                     Outcome::Failure => counts.failures += 1,
                     Outcome::Error => counts.errors += 1,
@@ -177,32 +181,40 @@ impl JUnitReporter {
                 }
                 counts.tests += 1;
                 counts.time_ms += result.duration_ms;
-
-                let element = outcome.element(&result.summary, result.details.as_deref());
-                let _ = writeln!(
-                    cases,
-                    "    <testcase classname=\"{}\" name=\"{}\" time=\"{}\">{}</testcase>",
-                    escape_attribute(&classname),
-                    escape_attribute(&result.test_id),
-                    seconds(result.duration_ms),
-                    element,
-                );
             }
+            counts.tests += skipped.len();
+            counts.skipped += skipped.len();
 
-            for skip in &skipped {
-                counts.tests += 1;
-                counts.skipped += 1;
-                let _ = writeln!(
-                    cases,
-                    "    <testcase classname=\"{}\" name=\"{}\" time=\"0.000\"><skipped message=\"{}\"/></testcase>",
-                    escape_attribute(&classname),
-                    escape_attribute(&skip.fixture_id),
-                    escape_attribute(&skip.reason),
-                );
-            }
+            totals.tests += counts.tests;
+            totals.failures += counts.failures;
+            totals.errors += counts.errors;
+            totals.skipped += counts.skipped;
+            totals.time_ms += counts.time_ms;
+            surfaces.push((surface, counts));
+        }
 
-            let _ = writeln!(
-                suites,
+        writeln!(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
+        writeln!(
+            writer,
+            "<testsuites name=\"stellar-canary\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\" time=\"{}\">",
+            totals.tests,
+            totals.failures,
+            totals.errors,
+            totals.skipped,
+            seconds(totals.time_ms),
+        )?;
+
+        for (surface, counts) in surfaces {
+            let results: Vec<_> = input.results_for(surface).collect();
+            let skipped: Vec<_> = input
+                .skipped
+                .iter()
+                .filter(|s| s.surface == surface)
+                .collect();
+            let classname = format!("stellar-canary.{surface}");
+
+            writeln!(
+                writer,
                 "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\" time=\"{}\">",
                 escape_attribute(surface_heading(surface)),
                 counts.tests,
@@ -210,31 +222,41 @@ impl JUnitReporter {
                 counts.errors,
                 counts.skipped,
                 seconds(counts.time_ms),
-            );
-            suites.push_str(&cases);
-            let _ = writeln!(suites, "  </testsuite>");
+            )?;
 
-            totals.tests += counts.tests;
-            totals.failures += counts.failures;
-            totals.errors += counts.errors;
-            totals.skipped += counts.skipped;
-            totals.time_ms += counts.time_ms;
+            for result in results {
+                let outcome = Outcome::of(result.status);
+                let element = outcome.element(&result.summary, result.details.as_deref());
+                writeln!(
+                    writer,
+                    "    <testcase classname=\"{}\" name=\"{}\" time=\"{}\">{}</testcase>",
+                    escape_attribute(&classname),
+                    escape_attribute(&result.test_id),
+                    seconds(result.duration_ms),
+                    element,
+                )?;
+            }
+
+            for skip in &skipped {
+                writeln!(
+                    writer,
+                    "    <testcase classname=\"{}\" name=\"{}\" time=\"0.000\"><skipped message=\"{}\"/></testcase>",
+                    escape_attribute(&classname),
+                    escape_attribute(&skip.fixture_id),
+                    escape_attribute(&skip.reason),
+                )?;
+            }
+
+            writeln!(writer, "  </testsuite>")?;
         }
 
-        let mut out = String::new();
-        let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        let _ = writeln!(
-            out,
-            "<testsuites name=\"stellar-canary\" tests=\"{}\" failures=\"{}\" errors=\"{}\" skipped=\"{}\" time=\"{}\">",
-            totals.tests,
-            totals.failures,
-            totals.errors,
-            totals.skipped,
-            seconds(totals.time_ms),
-        );
-        out.push_str(&suites);
-        let _ = writeln!(out, "</testsuites>");
-        out
+        writeln!(writer, "</testsuites>")?;
+        Ok(())
+    }
+
+    /// Streams the JUnit XML report atomically to `path`.
+    pub fn write_atomic(path: &std::path::Path, input: &ReportInput) -> std::io::Result<()> {
+        crate::atomic_write_report_with(path, |file| Self::write_to(input, file))
     }
 }
 
@@ -279,6 +301,25 @@ mod tests {
             verbose: false,
             run: None,
         }
+    }
+
+    #[test]
+    fn streaming_writer_matches_render_byte_for_byte() {
+        let report = input(
+            vec![
+                result("p28-xdr-1", Surface::Xdr, Status::Pass),
+                result("p28-rpc-1", Surface::Rpc, Status::Fail),
+            ],
+            vec![SkipSummary {
+                fixture_id: "p28-soroban-1".into(),
+                surface: Surface::Soroban,
+                reason: "requires network access".into(),
+                code: canary_core::SkipCode::Unknown,
+            }],
+        );
+        let mut streamed = Vec::new();
+        JUnitReporter::write_to(&report, &mut streamed).unwrap();
+        assert_eq!(streamed, JUnitReporter::render(&report).into_bytes());
     }
 
     #[test]

@@ -94,12 +94,13 @@ impl TerminalReporter {
         );
         let _ = writeln!(out, "Target protocol: {}", input.target_protocol);
         if let Some(network) = &input.network {
+            let network_name = network.name.to_string();
+            let network_name = escape_controls(&network_name);
             match network.observed_protocol {
                 Some(observed) => {
                     let _ = writeln!(
                         out,
-                        "Network: {} (observed protocol {observed})",
-                        network.name
+                        "Network: {network_name} (observed protocol {observed})"
                     );
                 }
                 None => {
@@ -107,11 +108,11 @@ impl TerminalReporter {
                         let _ = writeln!(
                             out,
                             "Network: {} (protocol not observed: {})",
-                            network.name,
+                            network_name,
                             escape_controls(err)
                         );
                     } else {
-                        let _ = writeln!(out, "Network: {} (protocol not observed)", network.name);
+                        let _ = writeln!(out, "Network: {network_name} (protocol not observed)");
                     }
                 }
             }
@@ -377,14 +378,14 @@ impl TerminalReporter {
             "Baseline: {}, protocol {}, status {}",
             escape_controls(&comparison.baseline.tool_version),
             comparison.baseline.target_protocol,
-            comparison.baseline.status
+            escape_controls(&comparison.baseline.status)
         );
         let _ = writeln!(
             out,
             "Current:  {}, protocol {}, status {}",
             escape_controls(&comparison.current.tool_version),
             comparison.current.target_protocol,
-            comparison.current.status
+            escape_controls(&comparison.current.status)
         );
         let _ = writeln!(out,);
 
@@ -458,7 +459,7 @@ impl TerminalReporter {
                 let _ = writeln!(
                     out,
                     "  {}/{} passed in the baseline and is not running now",
-                    missing.surface,
+                    escape_controls(&missing.surface),
                     escape_controls(&missing.id)
                 );
             }
@@ -885,7 +886,7 @@ mod tests {
             canary_core::SkipCode::Unknown,
         ));
         input.network = Some(crate::NetworkSummary {
-            name: canary_core::NetworkName::Testnet,
+            name: canary_core::NetworkName::Custom("net\u{1b}[31m".into()),
             observed_protocol: None,
             error: Some("boom\u{1b}[0m".into()),
         });
@@ -896,6 +897,7 @@ mod tests {
             !text.chars().any(needs_escaping),
             "no control character reaches the terminal: {text:?}"
         );
+        assert!(text.contains("net\\u{1b}[31m"), "{text:?}");
         // The escape is visible report text now, not an ANSI sequence.
         assert!(text.contains("proj\\u{1b}[31mred"), "{text:?}");
         assert!(text.contains("p28-xdr-\\u{1b}[31mfake"), "{text:?}");
@@ -1097,6 +1099,25 @@ mod tests {
                 text.contains("Checks: 1 regressed, 1 resolved, 0 added, 0 removed, 1 unchanged"),
                 "{text}"
             );
+        }
+
+        #[test]
+        fn control_characters_in_comparison_fields_are_escaped() {
+            let mut comparison = regression_comparison();
+            comparison.baseline.status = "pass\u{1b}[31m".into();
+            comparison.current.status = "fail\u{1b}[0m".into();
+            comparison.missing.push(crate::diff::Missing {
+                surface: "rpc\u{1b}[2J".into(),
+                id: "missing-id".into(),
+            });
+            let text = TerminalReporter::render_comparison_with_color(&comparison, false);
+            assert!(
+                !text.chars().any(needs_escaping),
+                "no control character reaches the terminal: {text:?}"
+            );
+            assert!(text.contains("status pass\\u{1b}[31m"), "{text:?}");
+            assert!(text.contains("status fail\\u{1b}[0m"), "{text:?}");
+            assert!(text.contains("  rpc\\u{1b}[2J/missing-id"), "{text:?}");
         }
 
         #[test]

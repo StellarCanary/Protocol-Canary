@@ -10,7 +10,7 @@ use base64::Engine as _;
 use canary_core::{CanaryError, CompatibilityResult, ExecutionContext, FixtureMetadata, Surface};
 use canary_fixtures::LoadedFixture;
 
-use crate::decoder::{decode, XdrTypeName};
+use crate::decoder::{decode_with_offset, XdrTypeName};
 use crate::encoder::encode;
 use crate::json::{compare_json, format_differences};
 
@@ -71,20 +71,24 @@ pub struct XdrFixture {
     pub assertion: XdrAssertion,
 }
 
-/// Rejects a base64 payload that is not canonical standard-alphabet base64.
+/// Rejects a base64 payload that is not canonical standard-alphabet base64,
+/// returning the payload with ASCII whitespace stripped.
 ///
-/// `value` must decode with the standard engine and re-encode to exactly the
-/// same text, so non-canonical trailing bits and missing padding are refused
-/// rather than silently normalized before the XDR decoder sees them.
-fn validate_base64(value: &str, field: &str) -> Result<(), String> {
+/// Multiline TOML strings (`'''...'''`) may wrap base64 payloads across lines
+/// with ASCII whitespace, which is stripped before decoding and canonical
+/// comparison. The stripped payload must still decode with the standard engine
+/// and re-encode to the exact same text, so non-canonical trailing bits and
+/// missing padding are refused rather than silently normalized.
+fn validate_base64(value: &str, field: &str) -> Result<String, String> {
+    let cleaned: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let engine = base64::engine::general_purpose::STANDARD;
     let bytes = engine
-        .decode(value)
+        .decode(&cleaned)
         .map_err(|_| format!("field {field:?} is not valid base64"))?;
-    if engine.encode(bytes) != value {
+    if engine.encode(bytes) != cleaned {
         return Err(format!("field {field:?} is not canonical base64"));
     }
-    Ok(())
+    Ok(cleaned)
 }
 
 impl XdrFixture {
@@ -146,8 +150,7 @@ impl XdrFixture {
         };
         let base64_field = |name: &str| -> Result<String, XdrError> {
             let value = string_field(name)?;
-            validate_base64(&value, name).map_err(invalid)?;
-            Ok(value)
+            validate_base64(&value, name).map_err(invalid)
         };
 
         let assertion = match kind {
@@ -234,7 +237,7 @@ fn evaluate(fixture: &XdrFixture) -> (canary_core::Status, String, Option<String
 
     match &fixture.assertion {
         XdrAssertion::DecodeSuccess { value_base64 } => {
-            match decode(fixture.type_name, value_base64) {
+            match decode_with_offset(fixture.type_name, value_base64) {
                 Ok(_) => (
                     Status::Pass,
                     format!("decoded {} successfully", fixture.type_name),
@@ -248,7 +251,7 @@ fn evaluate(fixture: &XdrFixture) -> (canary_core::Status, String, Option<String
             }
         }
         XdrAssertion::DecodeFailure { value_base64 } => {
-            match decode(fixture.type_name, value_base64) {
+            match decode_with_offset(fixture.type_name, value_base64) {
                 Ok(_) => (
                     Status::Fail,
                     format!(
@@ -264,34 +267,36 @@ fn evaluate(fixture: &XdrFixture) -> (canary_core::Status, String, Option<String
                 ),
             }
         }
-        XdrAssertion::Roundtrip { value_base64 } => match decode(fixture.type_name, value_base64) {
-            Err(e) => (
-                Status::Fail,
-                format!("failed to decode {} for roundtrip", fixture.type_name),
-                Some(e.to_string()),
-            ),
-            Ok(decoded) => match encode(&decoded) {
+        XdrAssertion::Roundtrip { value_base64 } => {
+            match decode_with_offset(fixture.type_name, value_base64) {
                 Err(e) => (
-                    Status::Error,
-                    "failed to re-encode a successfully decoded value".to_string(),
+                    Status::Fail,
+                    format!("failed to decode {} for roundtrip", fixture.type_name),
                     Some(e.to_string()),
                 ),
-                Ok(re_encoded) if &re_encoded == value_base64 => (
-                    Status::Pass,
-                    format!("{} round-tripped byte-for-byte", fixture.type_name),
-                    None,
-                ),
-                Ok(re_encoded) => (
-                    Status::Fail,
-                    format!("{} did not round-trip byte-for-byte", fixture.type_name),
-                    Some(format!("input:  {value_base64}\noutput: {re_encoded}")),
-                ),
-            },
-        },
+                Ok(decoded) => match encode(&decoded) {
+                    Err(e) => (
+                        Status::Error,
+                        "failed to re-encode a successfully decoded value".to_string(),
+                        Some(e.to_string()),
+                    ),
+                    Ok(re_encoded) if &re_encoded == value_base64 => (
+                        Status::Pass,
+                        format!("{} round-tripped byte-for-byte", fixture.type_name),
+                        None,
+                    ),
+                    Ok(re_encoded) => (
+                        Status::Fail,
+                        format!("{} did not round-trip byte-for-byte", fixture.type_name),
+                        Some(format!("input:  {value_base64}\noutput: {re_encoded}")),
+                    ),
+                },
+            }
+        }
         XdrAssertion::EncodeEquals {
             value_base64,
             expected_base64,
-        } => match decode(fixture.type_name, value_base64) {
+        } => match decode_with_offset(fixture.type_name, value_base64) {
             Err(e) => (
                 Status::Fail,
                 format!("failed to decode {} input", fixture.type_name),
@@ -318,7 +323,7 @@ fn evaluate(fixture: &XdrFixture) -> (canary_core::Status, String, Option<String
         XdrAssertion::DecodeJsonEquals {
             value_base64,
             expected_json,
-        } => match decode(fixture.type_name, value_base64) {
+        } => match decode_with_offset(fixture.type_name, value_base64) {
             Err(e) => (
                 Status::Fail,
                 format!("failed to decode {}", fixture.type_name),
@@ -796,5 +801,91 @@ mod tests {
         let details = result.details.expect("details should be present");
         assert!(details.contains(input_base64));
         assert!(details.contains(expected_output));
+    }
+
+    fn wrap_base64(base64: &str, width: usize) -> String {
+        base64
+            .as_bytes()
+            .chunks(width)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    }
+
+    #[test]
+    fn multiline_base64_ledger_close_meta_fixtures_pass_validation_and_run() {
+        let base64 = LedgerCloseMeta::default()
+            .to_xdr_base64(Limits::none())
+            .unwrap();
+        let multiline = wrap_base64(&base64, 16);
+
+        let decode_body = format!(
+            "type = \"LedgerCloseMeta\"\nkind = \"decode-success\"\nvalue_base64 = '''\n  {multiline}\n'''\n"
+        );
+        let decode_fixture = XdrFixture::from_loaded(&loaded_fixture(
+            "p30-xdr-meta-multiline-decode",
+            &decode_body,
+        ))
+        .unwrap();
+        let decode_result = DefaultXdrRunner.run(&decode_fixture, &context()).unwrap();
+        assert_eq!(decode_result.status, canary_core::Status::Pass);
+
+        let roundtrip_body = format!(
+            "type = \"LedgerCloseMeta\"\nkind = \"roundtrip\"\nvalue_base64 = '''\n  {multiline}\r\n'''\n"
+        );
+        let roundtrip_fixture = XdrFixture::from_loaded(&loaded_fixture(
+            "p30-xdr-meta-multiline-roundtrip",
+            &roundtrip_body,
+        ))
+        .unwrap();
+        let roundtrip_result = DefaultXdrRunner
+            .run(&roundtrip_fixture, &context())
+            .unwrap();
+        assert_eq!(
+            roundtrip_result.status,
+            canary_core::Status::Pass,
+            "{:?}",
+            roundtrip_result.details
+        );
+
+        let encode_equals_body = format!(
+            "type = \"LedgerCloseMeta\"\nkind = \"encode-equals\"\nvalue_base64 = '''\n  {multiline}\n'''\nexpected_base64 = '''\n  {multiline}\n'''\n"
+        );
+        let encode_equals_fixture = XdrFixture::from_loaded(&loaded_fixture(
+            "p30-xdr-meta-multiline-encode-eq",
+            &encode_equals_body,
+        ))
+        .unwrap();
+        let encode_equals_result = DefaultXdrRunner
+            .run(&encode_equals_fixture, &context())
+            .unwrap();
+        assert_eq!(
+            encode_equals_result.status,
+            canary_core::Status::Pass,
+            "{:?}",
+            encode_equals_result.details
+        );
+    }
+
+    #[test]
+    fn multiline_base64_still_rejects_non_canonical_trailing_bits_and_bad_padding() {
+        // `AB==` has non-zero unused trailing bits (canonical encoding of [0] is `AA==`).
+        for invalid_b64 in ["  AB==\n", "AA\nA", "AA==\nAAAA"] {
+            let body = format!(
+                "type = \"StellarValue\"\nkind = \"decode-success\"\nvalue_base64 = '''\n{invalid_b64}'''\n"
+            );
+            let err = XdrFixture::from_loaded(&loaded_fixture("p30-xdr-multiline-invalid", &body))
+                .unwrap_err();
+            assert!(
+                matches!(err, XdrError::InvalidFixtureBody { .. }),
+                "{invalid_b64:?} must be rejected: {err}"
+            );
+        }
+
+        // Non-ASCII whitespace (NBSP) is not accepted by base64 normalization.
+        let body =
+            "type = \"StellarValue\"\nkind = \"decode-success\"\nvalue_base64 = \"AA\u{00A0}==\"\n";
+        let err = XdrFixture::from_loaded(&loaded_fixture("p30-xdr-nbsp", body)).unwrap_err();
+        assert!(matches!(err, XdrError::InvalidFixtureBody { .. }));
     }
 }

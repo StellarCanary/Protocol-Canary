@@ -1,4 +1,5 @@
-//! Terminal, JSON, and Markdown reporters for Stellar Protocol Canary.
+//! Terminal, JSON, Markdown, JUnit XML, and GitHub Actions workflow annotation
+//! reporters for Stellar Protocol Canary.
 //!
 //! Every reporter consumes the same normalized [`ReportInput`] — none of
 //! them re-run anything or compute their own pass/fail verdict; that is
@@ -6,6 +7,7 @@
 //! ever rendered.
 
 pub mod diff;
+pub mod github_actions;
 pub mod json;
 pub mod junit;
 pub mod markdown;
@@ -18,6 +20,7 @@ use canary_core::{
     SkipCode, Surface,
 };
 
+pub use github_actions::GitHubActionsReporter;
 pub use json::JsonReporter;
 pub use junit::JUnitReporter;
 pub use markdown::MarkdownReporter;

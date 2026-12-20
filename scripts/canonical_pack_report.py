@@ -13,10 +13,10 @@ class ReportValidationError(ValueError):
     """The canonical pack report does not prove the requested checks ran."""
 
 
-def _fixture_ids(csv: str) -> tuple[str, ...]:
+def _fixture_ids(csv: str, *, label: str = "expected XDR fixture ids") -> tuple[str, ...]:
     ids = tuple(part.strip() for part in csv.split(",") if part.strip())
     if len(set(ids)) != len(ids):
-        raise ReportValidationError("expected XDR fixture ids contain duplicates")
+        raise ReportValidationError(f"{label} contain duplicates")
     return ids
 
 
@@ -26,7 +26,7 @@ def validate_report(
     protocol: int,
     minimum_xdr: int,
     expected_xdr_ids: tuple[str, ...] = (),
-    expected_skipped_id: str = "",
+    expected_skipped_ids: tuple[str, ...] = (),
 ) -> dict[str, int]:
     """Require successful, uncached XDR results and optional exact pack IDs."""
     if not isinstance(report, dict):
@@ -110,27 +110,30 @@ def validate_report(
             raise ReportValidationError(f"skipped[{index}] has no fixtureId")
         skipped_ids.append(fixture_id)
 
-    if expected_skipped_id:
-        if expected_skipped_id in observed_ids:
+    if expected_skipped_ids:
+        expected = set(expected_skipped_ids)
+        observed = set(observed_ids)
+        present = sorted(expected & observed)
+        if present:
             raise ReportValidationError(
-                f"non-XDR fixture {expected_skipped_id} must not appear in results"
+                f"non-XDR fixtures {present} must not appear in results"
             )
-        if tuple(skipped_ids) != (expected_skipped_id,):
+        if tuple(skipped_ids) != expected_skipped_ids:
             raise ReportValidationError(
-                f"expected only skipped fixture {expected_skipped_id}, got {skipped_ids}"
+                f"expected skipped fixtures {list(expected_skipped_ids)}, got {skipped_ids}"
             )
-        skip = skipped[0]
-        reason = skip.get("reason")
-        if not isinstance(reason, str):
-            raise ReportValidationError("skipped[0].reason must be a string")
-        if (
-            skip.get("surface") != "rpc"
-            or skip.get("code") != "SURFACE_DISABLED"
-            or "rpc checks are disabled in configuration" not in reason
-        ):
-            raise ReportValidationError(
-                f"fixture {expected_skipped_id} was not explicitly skipped as disabled RPC"
-            )
+        for index, skip in enumerate(skipped):
+            reason = skip.get("reason")
+            if not isinstance(reason, str):
+                raise ReportValidationError(f"skipped[{index}].reason must be a string")
+            if (
+                skip.get("surface") != "rpc"
+                or skip.get("code") != "SURFACE_DISABLED"
+                or "rpc checks are disabled in configuration" not in reason
+            ):
+                raise ReportValidationError(
+                    f"fixture {skipped_ids[index]} was not explicitly skipped as disabled RPC"
+                )
 
     return {key: counts[key] for key in ("total", "passed", "failed", "errors", "skipped")}
 
@@ -142,17 +145,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minimum-xdr", type=int, required=True)
     parser.add_argument("--expected-xdr-ids", default="")
     parser.add_argument("--expected-skipped-id", default="")
+    parser.add_argument("--expected-skipped-ids", default="")
     args = parser.parse_args(argv)
 
     try:
         report = json.loads(args.report.read_text(encoding="utf-8"))
         ids = _fixture_ids(args.expected_xdr_ids)
+        skipped_csv = args.expected_skipped_ids or args.expected_skipped_id
+        skipped_ids = _fixture_ids(skipped_csv, label="expected skipped fixture ids")
         counts = validate_report(
             report,
             protocol=args.protocol,
             minimum_xdr=args.minimum_xdr,
             expected_xdr_ids=ids,
-            expected_skipped_id=args.expected_skipped_id,
+            expected_skipped_ids=skipped_ids,
         )
     except (OSError, UnicodeError, json.JSONDecodeError, ReportValidationError) as exc:
         print(f"canonical pack report invalid: {exc}", file=sys.stderr)

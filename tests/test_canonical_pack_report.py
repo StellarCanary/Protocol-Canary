@@ -21,14 +21,18 @@ P30_IDS = (
     "p30-xdr-cap0088-stellar-value-empty-tx-set-ms-roundtrip",
     "p30-xdr-cap0088-stellar-value-signed-ms-roundtrip",
 )
-P30_RPC_ID = "p30-rpc-version-info-protocol-30"
+P30_RPC_IDS = (
+    "p30-rpc-get-ledgers-bounded-page",
+    "p30-rpc-get-transactions-bounded-page",
+    "p30-rpc-version-info-protocol-30",
+)
 
 
 def p30_report() -> dict:
     return {
         "targetProtocol": 30,
         "status": "pass",
-        "counts": {"total": 3, "passed": 3, "failed": 0, "errors": 0, "skipped": 1},
+        "counts": {"total": 3, "passed": 3, "failed": 0, "errors": 0, "skipped": len(P30_RPC_IDS)},
         "results": [
             {
                 "fixtureId": fixture_id,
@@ -41,11 +45,12 @@ def p30_report() -> dict:
         ],
         "skipped": [
             {
-                "fixtureId": P30_RPC_ID,
+                "fixtureId": fixture_id,
                 "surface": "rpc",
                 "code": "SURFACE_DISABLED",
                 "reason": "rpc checks are disabled in configuration",
             }
+            for fixture_id in P30_RPC_IDS
         ],
     }
 
@@ -57,7 +62,7 @@ class CanonicalPackReportTests(unittest.TestCase):
             protocol=30,
             minimum_xdr=3,
             expected_xdr_ids=P30_IDS,
-            expected_skipped_id=P30_RPC_ID,
+            expected_skipped_ids=P30_RPC_IDS,
         )
 
     def test_all_expected_protocol30_xdr_fixtures_pass_and_rpc_is_skipped(self) -> None:
@@ -73,7 +78,7 @@ class CanonicalPackReportTests(unittest.TestCase):
     def test_skipped_expected_protocol30_fixture_fails(self) -> None:
         report = p30_report()
         missing = report["results"].pop()
-        report["counts"].update(total=2, passed=2, skipped=2)
+        report["counts"].update(total=2, passed=2, skipped=len(P30_RPC_IDS) + 1)
         report["skipped"].append(
             {
                 "fixtureId": missing["fixtureId"],
@@ -95,10 +100,10 @@ class CanonicalPackReportTests(unittest.TestCase):
 
     def test_rpc_fixture_in_results_fails_even_if_it_is_also_skipped(self) -> None:
         report = p30_report()
-        report["counts"].update(total=4, passed=4)
+        report["counts"].update(total=4, passed=4, skipped=len(P30_RPC_IDS))
         report["results"].append(
             {
-                "fixtureId": P30_RPC_ID,
+                "fixtureId": P30_RPC_IDS[-1],
                 "protocol": 30,
                 "surface": "rpc",
                 "status": "pass",
@@ -144,8 +149,8 @@ class CanonicalPackReportTests(unittest.TestCase):
                         "30",
                         "--minimum-xdr",
                         "3",
-                        "--expected-skipped-id",
-                        P30_RPC_ID,
+                        "--expected-skipped-ids",
+                        ",".join(P30_RPC_IDS),
                     ]
                 )
 
@@ -196,8 +201,10 @@ class CiAllowlistTests(unittest.TestCase):
         self.assertEqual(int(self.entry["min_xdr"]), len(self.ids))
 
     def test_rpc_identity_fixture_stays_skipped_and_out_of_the_xdr_set(self) -> None:
-        self.assertEqual(self.entry["expected_skipped_id"], P30_RPC_ID)
-        self.assertNotIn(P30_RPC_ID, self.ids)
+        skipped = [item for item in self.entry["expected_skipped_id"].split(",") if item]
+        self.assertEqual(tuple(skipped), P30_RPC_IDS)
+        for fixture_id in skipped:
+            self.assertNotIn(fixture_id, self.ids)
 
     def test_workflow_ids_are_accepted_exactly_by_the_guard(self) -> None:
         report = p30_report()
@@ -205,12 +212,16 @@ class CiAllowlistTests(unittest.TestCase):
             {"fixtureId": fixture_id, "protocol": 30, "surface": "xdr", "status": "pass", "source": "live"}
             for fixture_id in self.ids
         ]
-        report["counts"].update(total=len(self.ids), passed=len(self.ids))
+        report["skipped"] = [
+            {"fixtureId": fixture_id, "surface": "rpc", "code": "SURFACE_DISABLED", "reason": "rpc checks are disabled in configuration"}
+            for fixture_id in self.entry["expected_skipped_id"].split(",") if fixture_id
+        ]
+        report["counts"].update(total=len(self.ids), passed=len(self.ids), skipped=len(report["skipped"]))
         kwargs = dict(
             protocol=30,
             minimum_xdr=int(self.entry["min_xdr"]),
             expected_xdr_ids=tuple(self.ids),
-            expected_skipped_id=P30_RPC_ID,
+            expected_skipped_ids=tuple(self.entry["expected_skipped_id"].split(",")),
         )
         report_guard.validate_report(report, **kwargs)
 

@@ -94,6 +94,9 @@ pub struct SkippedFixture {
     /// [`SkipCode`] via [`SkipCause::code`], which is what `check` records as
     /// `skipped[].code` in its report.
     pub cause: SkipCause,
+    /// The capabilities the project does not declare for a
+    /// [`SkipCause::MissingCapability`] skip; empty for other causes.
+    pub missing_capabilities: Vec<Capability>,
 }
 
 /// The result of planning: which fixtures will run, grouped by surface (so
@@ -119,9 +122,8 @@ impl CompatibilityPlan {
 
 /// Builds a [`CompatibilityPlan`] from a set of loaded fixtures.
 ///
-/// `loaded_fixtures` must already be in the deterministic order produced by
-/// [`canary_fixtures::load_directory`]; that order is preserved into the
-/// plan's per-surface vectors.
+/// The plan's per-surface vectors and skipped list are ordered
+/// deterministically by fixture id, regardless of the input order.
 pub fn build_plan(
     loaded_fixtures: &[LoadedFixture],
     target_protocol: ProtocolVersion,
@@ -164,6 +166,7 @@ pub fn build_plan_with(
                     fixture.metadata.protocol, target_protocol
                 ),
                 cause: SkipCause::ProtocolMismatch,
+                missing_capabilities: Vec::new(),
             });
             continue;
         }
@@ -177,6 +180,7 @@ pub fn build_plan_with(
                     fixture.metadata.surface
                 ),
                 cause: SkipCause::SurfaceDisabled,
+                missing_capabilities: Vec::new(),
             });
             continue;
         }
@@ -193,6 +197,7 @@ pub fn build_plan_with(
                 surface: fixture.metadata.surface,
                 reason: format!("requires a capability not declared by this project: {missing:?}"),
                 cause: SkipCause::MissingCapability,
+                missing_capabilities: missing.into_iter().cloned().collect(),
             });
             continue;
         }
@@ -207,6 +212,7 @@ pub fn build_plan_with(
                 surface: fixture.metadata.surface,
                 reason: "requires network access; skipped because --offline was given".to_string(),
                 cause: SkipCause::Offline,
+                missing_capabilities: Vec::new(),
             });
             continue;
         }
@@ -229,6 +235,16 @@ pub fn build_plan_with(
             ),
         }
     }
+
+    plan.xdr.sort_by(|a, b| a.metadata.id.cmp(&b.metadata.id));
+    plan.rpc.sort_by(|a, b| a.metadata.id.cmp(&b.metadata.id));
+    plan.soroban
+        .sort_by(|a, b| a.metadata.id.cmp(&b.metadata.id));
+    plan.skipped.sort_by(|a, b| {
+        a.fixture_id
+            .cmp(&b.fixture_id)
+            .then_with(|| a.reason.cmp(&b.reason))
+    });
 
     Ok(plan)
 }
@@ -287,14 +303,33 @@ pub fn explain_empty_plan(
         }
         let disabled = count(SkipCause::SurfaceDisabled);
         if disabled > 0 {
+            let mut surfaces: Vec<String> = plan
+                .skipped
+                .iter()
+                .filter(|s| s.cause == SkipCause::SurfaceDisabled)
+                .map(|s| s.surface.to_string())
+                .collect();
+            surfaces.sort();
+            surfaces.dedup();
             message.push_str(&format!(
-                " {disabled} are on a surface that is disabled in configuration."
+                " {disabled} are on a surface that is disabled in configuration ({}).",
+                surfaces.join(", ")
             ));
         }
         let missing = count(SkipCause::MissingCapability);
         if missing > 0 {
+            let mut capabilities: Vec<String> = plan
+                .skipped
+                .iter()
+                .filter(|s| s.cause == SkipCause::MissingCapability)
+                .flat_map(|s| s.missing_capabilities.iter())
+                .map(|c| format!("{c:?}"))
+                .collect();
+            capabilities.sort();
+            capabilities.dedup();
             message.push_str(&format!(
-                " {missing} require a capability this project does not declare."
+                " {missing} require a capability this project does not declare ({}).",
+                capabilities.join(", ")
             ));
         }
         let offline = count(SkipCause::Offline);

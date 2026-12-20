@@ -167,10 +167,10 @@ fn inspect_plan_equals_what_check_executes_including_order() {
         would_run,
         vec![
             ("p28-xdr-first".to_string(), "xdr".to_string()),
-            ("p28-xdr-middle".to_string(), "xdr".to_string()),
             ("p28-xdr-last".to_string(), "xdr".to_string()),
+            ("p28-xdr-middle".to_string(), "xdr".to_string()),
         ],
-        "the plan preserves the loader's path order, the order check executes"
+        "the plan is sorted by fixture id, the deterministic order check executes"
     );
     assert_eq!(document["plan"]["checkWouldRefuse"], false);
     assert_eq!(document["plan"]["refusal"], Value::Null);

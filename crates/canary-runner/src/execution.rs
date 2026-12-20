@@ -256,6 +256,7 @@ fn project_fingerprint(context: &ExecutionContext) -> String {
         .map(|c| format!("{c:?}"))
         .collect();
     capabilities.sort();
+    capabilities.dedup();
     let git = match (&context.git.commit, context.git.is_dirty) {
         (Some(commit), Some(true)) => format!("{commit}+dirty"),
         (Some(commit), _) => commit.clone(),
@@ -274,7 +275,7 @@ fn cache_key(context: &ExecutionContext, fixture: &FixtureMetadata) -> canary_co
         fixture_digest: fixture.content_digest.clone(),
         protocol: context.protocol,
         project_fingerprint: project_fingerprint(context),
-        network: context.network.name.to_string(),
+        network: format!("{}|{:?}", context.network.name, context.network.passphrase),
         rpc_endpoint: context.network.rpc_url.clone(),
         observed_protocol: context.network.observed_protocol,
         tool_version: env!("CARGO_PKG_VERSION").to_string(),

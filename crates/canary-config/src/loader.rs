@@ -502,6 +502,12 @@ pub fn write_lock(path: &Path, lock: &LockFile) -> Result<(), LockError> {
             path: path.to_path_buf(),
             reason: "lockfile path must name a UTF-8 file".to_string(),
         })?;
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        return Err(LockError::Invalid {
+            path: path.to_path_buf(),
+            reason: "lockfile path must name a regular file".to_string(),
+        });
+    }
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -776,6 +782,62 @@ mod tests {
         );
         let err = load(&path).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid { .. }));
+    }
+
+    #[test]
+    fn write_lock_rejects_invalid_target_paths() {
+        let lock = crate::schema::LockFile {
+            lock_version: crate::schema::SUPPORTED_LOCK_VERSION,
+            tool: None,
+            fixtures: crate::schema::LockFixtures {
+                protocol: 28,
+                pack_digest: format!("sha256:{}", "a".repeat(64)),
+                registry_version: crate::schema::SUPPORTED_REGISTRY_VERSION,
+                source: None,
+                revision: None,
+            },
+        };
+
+        for bad in ["", "..", "/"] {
+            let err = write_lock(Path::new(bad), &lock).unwrap_err();
+            assert!(matches!(err, LockError::Invalid { .. }), "{bad}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn serialize_lock_escapes_control_chars_and_round_trips() {
+        let lock = crate::schema::LockFile {
+            lock_version: crate::schema::SUPPORTED_LOCK_VERSION,
+            tool: Some(crate::schema::LockTool {
+                version: "0.3.0".to_string(),
+            }),
+            fixtures: crate::schema::LockFixtures {
+                protocol: 28,
+                pack_digest: format!("sha256:{}", "b".repeat(64)),
+                registry_version: crate::schema::SUPPORTED_REGISTRY_VERSION,
+                source: Some(crate::schema::LockSource::Directory),
+                revision: Some("line\nbreak\t tab \u{08}bs \u{0c}ff \u{01}soh".to_string()),
+            },
+        };
+
+        let text = serialize_lock(&lock).expect("serialize");
+        assert!(text.contains("\\n"));
+        assert!(text.contains("\\t"));
+        assert!(text.contains("\\b"));
+        assert!(text.contains("\\f"));
+        assert!(text.contains("\\u0001"));
+        assert!(!text.contains('\u{01}'));
+        assert!(!text.contains('\u{08}'));
+        assert!(!text.contains('\u{0c}'));
+
+        let parsed = parse_lock(&text, Path::new(LOCK_FILE_NAME)).expect("parse round trip");
+        assert_eq!(parsed, lock);
+    }
+
+    #[test]
+    fn toml_string_escapes_quotes_backslashes_and_controls() {
+        let rendered = super::toml_string("a\"b\\c\n\r\t\u{08}\u{0c}\u{1f}");
+        assert_eq!(rendered, "\"a\\\"b\\\\c\\n\\r\\t\\b\\f\\u001F\"");
     }
 
     #[test]

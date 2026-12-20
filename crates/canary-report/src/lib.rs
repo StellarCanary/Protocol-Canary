@@ -9,6 +9,7 @@ pub mod diff;
 pub mod json;
 pub mod junit;
 pub mod markdown;
+pub mod sarif;
 pub mod terminal;
 pub mod writer;
 
@@ -20,6 +21,7 @@ use canary_core::{
 pub use json::JsonReporter;
 pub use junit::JUnitReporter;
 pub use markdown::MarkdownReporter;
+pub use sarif::SarifReporter;
 pub use terminal::TerminalReporter;
 pub use writer::{atomic_write_report, atomic_write_report_with};
 

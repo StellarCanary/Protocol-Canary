@@ -196,12 +196,34 @@ impl TerminalReporter {
             .collect();
         if !failures.is_empty() {
             let _ = writeln!(out);
-            for failure in failures {
+            for failure in &failures {
                 let _ = writeln!(out, "Failure:");
                 let _ = writeln!(out, "{}", escape_controls(&failure.test_id));
                 let _ = writeln!(out);
                 let _ = writeln!(out, "{}", escape_controls(&failure.summary));
                 if let Some(details) = &failure.details {
+                    let _ = writeln!(out);
+                    let _ = writeln!(out, "{}", escape_controls(details));
+                }
+                let _ = writeln!(out);
+            }
+        }
+
+        let warnings: Vec<_> = input
+            .results
+            .iter()
+            .filter(|r| r.status == Status::Warning)
+            .collect();
+        if !warnings.is_empty() {
+            if failures.is_empty() {
+                let _ = writeln!(out);
+            }
+            for warning in warnings {
+                let _ = writeln!(out, "Warning:");
+                let _ = writeln!(out, "{}", escape_controls(&warning.test_id));
+                let _ = writeln!(out);
+                let _ = writeln!(out, "{}", escape_controls(&warning.summary));
+                if let Some(details) = &warning.details {
                     let _ = writeln!(out);
                     let _ = writeln!(out, "{}", escape_controls(details));
                 }
@@ -829,6 +851,20 @@ mod tests {
         let text = TerminalReporter::render(&base_input(vec![failing], PolicyDecision::Fail));
         assert!(text.contains("p28-xdr-1"), "{text}");
         assert!(!text.contains("[unverified]"), "{text}");
+    }
+
+    #[test]
+    fn warnings_render_summary_and_details_in_terminal_output() {
+        let mut warning = result("p28-rpc-1", canary_core::Surface::Rpc, Status::Warning);
+        warning.summary = "endpoint is deprecated".into();
+        warning.details = Some("use getHealth instead".into());
+        let input = base_input(vec![warning], PolicyDecision::Warning);
+        let text = TerminalReporter::render(&input);
+        assert!(text.contains("⚠ WARN"), "{text}");
+        assert!(text.contains("Warning:\n"), "{text}");
+        assert!(text.contains("p28-rpc-1"), "{text}");
+        assert!(text.contains("endpoint is deprecated"), "{text}");
+        assert!(text.contains("use getHealth instead"), "{text}");
     }
 
     #[test]

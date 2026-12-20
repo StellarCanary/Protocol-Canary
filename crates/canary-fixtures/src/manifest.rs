@@ -203,7 +203,10 @@ fn unsafe_reference_reason(reference: &str) -> Option<&'static str> {
 /// This is split out from [`parse_fixture_file`] so surface-runner crates
 /// can build a [`LoadedFixture`] in tests without touching the filesystem.
 pub fn parse_fixture_str(raw_text: &str, path: &Path) -> Result<LoadedFixture, FixtureError> {
-    let raw: RawFixtureFile = toml::from_str(raw_text).map_err(|source| FixtureError::Parse {
+    // A leading UTF-8 BOM is an encoding marker, not part of the TOML text.
+    // The raw bytes still go into `content_digest` unchanged.
+    let parsable = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+    let raw: RawFixtureFile = toml::from_str(parsable).map_err(|source| FixtureError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
@@ -212,6 +215,16 @@ pub fn parse_fixture_str(raw_text: &str, path: &Path) -> Result<LoadedFixture, F
     // reports and caches, so it is refused instead of becoming a fixture.
     if raw.id.trim().is_empty() {
         return Err(FixtureError::EmptyId {
+            path: path.to_path_buf(),
+        });
+    }
+    if raw.category.trim().is_empty() {
+        return Err(FixtureError::EmptyCategory {
+            path: path.to_path_buf(),
+        });
+    }
+    if raw.description.trim().is_empty() {
+        return Err(FixtureError::EmptyDescription {
             path: path.to_path_buf(),
         });
     }
@@ -403,6 +416,20 @@ mod tests {
         let text = fixture_text_with_id_line(r#"id = " padded ""#);
         let loaded = parse_fixture_str(&text, Path::new("padded.toml")).expect("parses");
         assert_eq!(loaded.metadata.id, " padded ");
+    }
+
+    #[test]
+    fn parses_a_fixture_with_a_utf8_bom() {
+        let text = format!("\u{feff}{}", fixture_text_with_id_line(r#"id = "p28-bom""#));
+        let loaded = parse_fixture_str(&text, Path::new("bom.toml")).expect("BOM is stripped");
+        assert_eq!(loaded.metadata.id, "p28-bom");
+    }
+
+    #[test]
+    fn parses_a_fixture_with_crlf_line_endings() {
+        let text = fixture_text_with_id_line(r#"id = "p28-crlf""#).replace('\n', "\r\n");
+        let loaded = parse_fixture_str(&text, Path::new("crlf.toml")).expect("CRLF parses");
+        assert_eq!(loaded.metadata.id, "p28-crlf");
     }
 
     #[test]
@@ -601,6 +628,31 @@ mod tests {
         let missing = digest_of(&dir.path, DIGEST_FIXTURE);
         std::fs::write(dir.path.join("in.bin"), "").unwrap();
         assert_ne!(missing, digest_of(&dir.path, DIGEST_FIXTURE));
+    }
+
+    #[test]
+    fn rejects_empty_or_whitespace_only_category_and_description() {
+        for blank in ["", " ", "   "] {
+            let text = format!(
+                "id = \"p28-xdr-blank\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"{blank}\"\ndescription = \"d\"\n"
+            );
+            let err = parse_fixture_str(&text, Path::new("blank-category.toml")).unwrap_err();
+            assert!(
+                matches!(err, FixtureError::EmptyCategory { .. }),
+                "category {blank:?} should be rejected, got: {err:?}"
+            );
+            assert!(err.to_string().contains("empty category"), "{err}");
+
+            let text = format!(
+                "id = \"p28-xdr-blank\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"c\"\ndescription = \"{blank}\"\n"
+            );
+            let err = parse_fixture_str(&text, Path::new("blank-description.toml")).unwrap_err();
+            assert!(
+                matches!(err, FixtureError::EmptyDescription { .. }),
+                "description {blank:?} should be rejected, got: {err:?}"
+            );
+            assert!(err.to_string().contains("empty description"), "{err}");
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use canary_core::CanaryError;
 
+use crate::digest::{case_fold, MAX_PACK_FILES, MAX_PATH_DEPTH};
 use crate::manifest::{parse_fixture_file, LoadedFixture};
 use crate::verification::VerificationRecord;
 
@@ -72,6 +73,26 @@ pub enum FixtureError {
         size: u64,
         limit: u64,
     },
+
+    /// The directory holds more fixture and evidence files than a pack may
+    /// contain ([`MAX_PACK_FILES`]).
+    #[error("fixture directory holds {count} files, over the maximum of {limit}")]
+    TooManyFiles { count: usize, limit: usize },
+
+    /// A file under the directory is nested deeper than [`MAX_PATH_DEPTH`]
+    /// `/`-separated segments.
+    #[error("fixture path {path} is {depth} segments deep, over the {limit}-segment maximum")]
+    PathTooDeep {
+        path: PathBuf,
+        depth: usize,
+        limit: usize,
+    },
+
+    /// Two files under the directory have paths that differ only by letter
+    /// case, so one would overwrite the other on a case-insensitive file
+    /// system.
+    #[error("fixture paths {first} and {second} differ only by letter case")]
+    CaseCollision { first: PathBuf, second: PathBuf },
 
     #[error("failed to read fixture directory {path}: {source}")]
     ReadDir {
@@ -202,6 +223,9 @@ pub struct LoadOutcome {
 /// - `*.evidence.json` files are verification evidence sidecars; every
 ///   other non-TOML file (including a captured request/response named by
 ///   a record's `evidenceRef`) is data and is not read.
+/// - The collected files obey the CF-02 pack limits: at most
+///   [`MAX_PACK_FILES`] files, at most [`MAX_PATH_DEPTH`] path segments,
+///   and no two paths that differ only by letter case.
 pub fn load_directory(dir: &Path) -> Result<Vec<LoadedFixture>, FixtureError> {
     let outcome = load_directory_with_evidence(dir)?;
     for warning in &outcome.warnings {
@@ -225,6 +249,7 @@ pub fn load_directory_with_evidence(dir: &Path) -> Result<LoadOutcome, FixtureEr
     collect_files(dir, &mut paths, &mut evidence_paths, &mut warnings)?;
     paths.sort();
     evidence_paths.sort();
+    check_path_limits(dir, paths.iter().chain(evidence_paths.iter()))?;
 
     let mut fixtures: Vec<LoadedFixture> = paths
         .iter()
@@ -380,10 +405,49 @@ fn read_sidecar_record(path: &Path, fixture_id: &str) -> Result<VerificationReco
         ));
     }
     let text = std::fs::read_to_string(path).map_err(|err| format!("cannot read: {err}"))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let record: VerificationRecord =
-        serde_json::from_str(&text).map_err(|err| format!("invalid verification record: {err}"))?;
+        serde_json::from_str(text).map_err(|err| format!("invalid verification record: {err}"))?;
     record.check(fixture_id).map_err(str::to_owned)?;
     Ok(record)
+}
+
+/// Applies the CF-02 pack limits to the files a load collected: the
+/// file-count maximum, path depth, and case-insensitive collisions.
+fn check_path_limits<'a>(
+    dir: &Path,
+    paths: impl Iterator<Item = &'a PathBuf>,
+) -> Result<(), FixtureError> {
+    let mut folded: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut count = 0usize;
+    for path in paths {
+        count += 1;
+        if count > MAX_PACK_FILES {
+            return Err(FixtureError::TooManyFiles {
+                count,
+                limit: MAX_PACK_FILES,
+            });
+        }
+        let relative = path.strip_prefix(dir).unwrap_or(path);
+        let segments: Vec<String> = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if segments.len() > MAX_PATH_DEPTH {
+            return Err(FixtureError::PathTooDeep {
+                path: relative.to_path_buf(),
+                depth: segments.len(),
+                limit: MAX_PATH_DEPTH,
+            });
+        }
+        if let Some(first) = folded.insert(case_fold(&segments.join("/")), path.clone()) {
+            return Err(FixtureError::CaseCollision {
+                first,
+                second: path.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn collect_files(
@@ -592,6 +656,17 @@ mod tests {
 
         let err = load_directory(&dir.path).unwrap_err();
         assert!(matches!(err, FixtureError::Parse { .. }));
+    }
+
+    #[test]
+    fn sidecar_with_a_utf8_bom_and_crlf_is_read() {
+        let dir = crate::test_support::temp_dir("loader-sidecar-bom");
+        let path = dir.path.join("p28-rpc-001.evidence.json");
+        let json = "\u{feff}{\r\n  \"verificationVersion\": 1,\r\n  \"fixtureId\": \"p28-rpc-001\",\r\n  \"method\": \"structural\",\r\n  \"checkedAt\": \"2026-09-28T07:20:00Z\",\r\n  \"outcome\": \"matched\"\r\n}\r\n";
+        std::fs::write(&path, json).unwrap();
+
+        let record = read_sidecar_record(&path, "p28-rpc-001").expect("BOM is stripped");
+        assert_eq!(record.fixture_id, "p28-rpc-001");
     }
 
     fn fixture_with_reference(id: &str, field: &str, value: &str) -> String {

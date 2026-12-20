@@ -203,7 +203,10 @@ fn unsafe_reference_reason(reference: &str) -> Option<&'static str> {
 /// This is split out from [`parse_fixture_file`] so surface-runner crates
 /// can build a [`LoadedFixture`] in tests without touching the filesystem.
 pub fn parse_fixture_str(raw_text: &str, path: &Path) -> Result<LoadedFixture, FixtureError> {
-    let raw: RawFixtureFile = toml::from_str(raw_text).map_err(|source| FixtureError::Parse {
+    // A leading UTF-8 BOM is an encoding marker, not part of the TOML text.
+    // The raw bytes still go into `content_digest` unchanged.
+    let parsable = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+    let raw: RawFixtureFile = toml::from_str(parsable).map_err(|source| FixtureError::Parse {
         path: path.to_path_buf(),
         source: Box::new(source),
     })?;
@@ -413,6 +416,20 @@ mod tests {
         let text = fixture_text_with_id_line(r#"id = " padded ""#);
         let loaded = parse_fixture_str(&text, Path::new("padded.toml")).expect("parses");
         assert_eq!(loaded.metadata.id, " padded ");
+    }
+
+    #[test]
+    fn parses_a_fixture_with_a_utf8_bom() {
+        let text = format!("\u{feff}{}", fixture_text_with_id_line(r#"id = "p28-bom""#));
+        let loaded = parse_fixture_str(&text, Path::new("bom.toml")).expect("BOM is stripped");
+        assert_eq!(loaded.metadata.id, "p28-bom");
+    }
+
+    #[test]
+    fn parses_a_fixture_with_crlf_line_endings() {
+        let text = fixture_text_with_id_line(r#"id = "p28-crlf""#).replace('\n', "\r\n");
+        let loaded = parse_fixture_str(&text, Path::new("crlf.toml")).expect("CRLF parses");
+        assert_eq!(loaded.metadata.id, "p28-crlf");
     }
 
     #[test]

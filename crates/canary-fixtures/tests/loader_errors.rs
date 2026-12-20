@@ -8,8 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use canary_fixtures::digest::MAX_PACK_FILES;
 use canary_fixtures::{
-    load_directory, parse_fixture_file, validate, FixtureError, MAX_FIXTURE_BYTES,
+    load_directory, parse_fixture_file, validate, FixtureError, MAX_FIXTURE_BYTES, MAX_PATH_DEPTH,
 };
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -166,6 +167,64 @@ fn file_too_large_rejects_a_fixture_over_one_mib() {
         other => panic!("expected FileTooLarge, got {other}"),
     }
     assert!(err.to_string().contains("huge.toml"), "{err}");
+}
+
+#[test]
+fn file_count_over_the_pack_limit_is_rejected() {
+    let dir = TempDir::new("too-many-files");
+    for index in 0..=MAX_PACK_FILES {
+        dir.write(&format!("f{index}.toml"), "");
+    }
+
+    let err = load_directory(&dir.path).unwrap_err();
+    match &err {
+        FixtureError::TooManyFiles { count, limit } => {
+            assert_eq!(*count, MAX_PACK_FILES + 1);
+            assert_eq!(*limit, MAX_PACK_FILES);
+        }
+        other => panic!("expected TooManyFiles, got {other}"),
+    }
+}
+
+#[test]
+fn a_path_deeper_than_the_pack_limit_is_rejected() {
+    let dir = TempDir::new("too-deep");
+    dir.write("a/b/c/d/e/f/g/h/i.toml", &fixture("p28-too-deep", ""));
+
+    let err = load_directory(&dir.path).unwrap_err();
+    match &err {
+        FixtureError::PathTooDeep { path, depth, limit } => {
+            assert!(path.ends_with("i.toml"), "{}", path.display());
+            assert_eq!(*depth, MAX_PATH_DEPTH + 1);
+            assert_eq!(*limit, MAX_PATH_DEPTH);
+        }
+        other => panic!("expected PathTooDeep, got {other}"),
+    }
+}
+
+#[test]
+fn a_path_at_the_pack_depth_limit_is_accepted() {
+    let dir = TempDir::new("at-depth");
+    dir.write("a/b/c/d/e/f/g/h.toml", &fixture("p28-at-depth", ""));
+
+    let fixtures = load_directory(&dir.path).expect("eight segments are allowed");
+    assert_eq!(fixtures.len(), 1);
+}
+
+#[test]
+fn case_colliding_paths_are_rejected() {
+    let dir = TempDir::new("case-collision");
+    dir.write("a/Fixture.toml", &fixture("p28-case-one", ""));
+    dir.write("a/fixture.toml", &fixture("p28-case-two", ""));
+    // A case-insensitive file system merges the two names; nothing to check.
+    let count = std::fs::read_dir(dir.path.join("a")).unwrap().count();
+    if count != 2 {
+        return;
+    }
+
+    let err = load_directory(&dir.path).unwrap_err();
+    assert!(matches!(err, FixtureError::CaseCollision { .. }), "{err}");
+    assert!(err.to_string().contains("letter case"), "{err}");
 }
 
 #[test]

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use canary_core::FixtureStore;
 
+use crate::digest::MAX_FILE_BYTES;
 use crate::loader::FixtureError;
 use crate::manifest::LoadedFixture;
 
@@ -49,7 +50,19 @@ fn check_referenced_files_exist(fixtures: &[LoadedFixture]) -> Result<(), Fixtur
                 Ok(meta) if meta.file_type().is_symlink() => {
                     return Err(FixtureError::SymbolicLink { path: path.clone() });
                 }
-                Ok(meta) if meta.file_type().is_file() => {}
+                Ok(meta) if meta.file_type().is_file() => {
+                    let size = meta.len();
+                    if size > MAX_FILE_BYTES {
+                        return Err(FixtureError::ReferencedFileTooLarge {
+                            id: fixture.metadata.id.clone(),
+                            source_path: fixture.source_path.clone(),
+                            kind,
+                            referenced: path.clone(),
+                            size,
+                            limit: MAX_FILE_BYTES,
+                        });
+                    }
+                }
                 _ => {
                     return Err(FixtureError::MissingReferencedFile {
                         id: fixture.metadata.id.clone(),
@@ -201,6 +214,37 @@ mod tests {
             matches!(&err, FixtureError::SymbolicLink { path } if *path == link),
             "expected SymbolicLink for a dangling link, got: {err:?}"
         );
+    }
+
+    #[test]
+    fn rejects_oversized_referenced_input_and_expected_files() {
+        let dir = crate::test_support::temp_dir("validator-oversized-file");
+        let oversized = dir.path.join("big.bin");
+        std::fs::write(&oversized, vec![0u8; MAX_FILE_BYTES as usize + 1]).unwrap();
+
+        for (kind, use_input) in [("input", true), ("expected", false)] {
+            let mut f = fixture("a", "a.toml");
+            if use_input {
+                f.input_file = Some(oversized.clone());
+            } else {
+                f.expected_file = Some(oversized.clone());
+            }
+            let err = validate(&[f]).unwrap_err();
+            match &err {
+                FixtureError::ReferencedFileTooLarge {
+                    kind: reported_kind,
+                    size,
+                    limit,
+                    ..
+                } => {
+                    assert_eq!(*reported_kind, kind);
+                    assert_eq!(*size, MAX_FILE_BYTES + 1);
+                    assert_eq!(*limit, MAX_FILE_BYTES);
+                }
+                other => panic!("expected ReferencedFileTooLarge, got: {other:?}"),
+            }
+            assert!(err.to_string().contains("over the"), "{err}");
+        }
     }
 
     #[test]

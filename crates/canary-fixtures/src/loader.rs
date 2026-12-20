@@ -112,6 +112,14 @@ pub enum FixtureError {
     #[error("fixture file {path} has an empty id; the id must contain at least one non-whitespace character")]
     EmptyId { path: PathBuf },
 
+    /// A fixture's `category` is empty or only whitespace.
+    #[error("fixture file {path} has an empty category; the category must contain at least one non-whitespace character")]
+    EmptyCategory { path: PathBuf },
+
+    /// A fixture's `description` is empty or only whitespace.
+    #[error("fixture file {path} has an empty description; the description must contain at least one non-whitespace character")]
+    EmptyDescription { path: PathBuf },
+
     #[error("duplicate fixture id {id:?}: defined in both {first} and {second}")]
     DuplicateId {
         id: String,
@@ -143,6 +151,20 @@ pub enum FixtureError {
         source_path: PathBuf,
         kind: &'static str,
         referenced: PathBuf,
+    },
+
+    /// A referenced `input_file` or `expected_file` is larger than the
+    /// per-file limit.
+    #[error(
+        "fixture {id:?} ({source_path}) references a {kind} file that is {size} bytes, over the {limit}-byte limit: {referenced}"
+    )]
+    ReferencedFileTooLarge {
+        id: String,
+        source_path: PathBuf,
+        kind: &'static str,
+        referenced: PathBuf,
+        size: u64,
+        limit: u64,
     },
 }
 

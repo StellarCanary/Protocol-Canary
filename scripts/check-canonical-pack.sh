@@ -3,7 +3,7 @@
 # its offline fixtures pass. Used by CI against ProtocolCanary-Fixtures, and
 # runnable by hand:
 #
-#   scripts/check-canonical-pack.sh <path-to-stellar-canary> <pack-dir> <min-xdr-fixtures> [malformed-vector] [protocol] [expected-xdr-ids] [expected-skipped-id]
+#   scripts/check-canonical-pack.sh <path-to-stellar-canary> <pack-dir> <min-xdr-fixtures> [malformed-vector] [protocol] [expected-xdr-ids] [expected-skipped-ids]
 #
 # <pack-dir> is the executable pack (the `protocol-28` directory of
 # ProtocolCanary-Fixtures), not the repository root: the loader walks every
@@ -18,7 +18,7 @@
 #
 # [protocol] defaults to 28 to preserve existing callers. The optional
 # expected-id arguments make a protocol-specific leg prove that those exact
-# XDR fixtures ran and that a named non-XDR fixture remained skipped.
+# XDR fixtures ran and that named non-XDR fixtures remained skipped.
 #
 # It makes no network call: RPC and Soroban checks are switched off in the
 # throwaway project, so only the offline XDR fixtures execute. It does not say
@@ -31,7 +31,7 @@ min_xdr=${3:-1}
 malformed=${4:-}
 protocol=${5:-28}
 expected_xdr_ids=${6:-}
-expected_skipped_id=${7:-}
+expected_skipped_ids=${7:-}
 [ -z "$malformed" ] || malformed=$(realpath "$malformed")
 [[ "$protocol" =~ ^[1-9][0-9]*$ ]] || { echo "protocol must be a positive integer" >&2; exit 2; }
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -51,7 +51,7 @@ python3 "$script_dir/canonical_pack_report.py" report.json \
   --protocol "$protocol" \
   --minimum-xdr "$min_xdr" \
   --expected-xdr-ids "$expected_xdr_ids" \
-  --expected-skipped-id "$expected_skipped_id"
+  --expected-skipped-ids "$expected_skipped_ids"
 
 echo "== a protocol the pack has no fixtures for is refused, not passed"
 empty_protocol=$((protocol + 1))

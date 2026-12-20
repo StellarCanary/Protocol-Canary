@@ -1,5 +1,6 @@
 //! Git repository and worktree HEAD discovery and resolution.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,43 +77,89 @@ fn is_valid_commit_sha(s: &str) -> bool {
     (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn resolve_ref_sha(gitdir: &Path, common_dir: &Path, ref_path: &str) -> Option<String> {
-    // 1. Loose ref in per-worktree gitdir
-    let loose_in_gitdir = gitdir.join(ref_path);
-    if let Ok(content) = fs::read_to_string(&loose_in_gitdir) {
-        let trimmed = content.trim();
-        if is_valid_commit_sha(trimmed) {
-            return Some(trimmed.to_string());
-        }
-    }
+fn is_absolute_gitdir_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    raw.starts_with('/')
+        || raw.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
 
-    // 2. Loose ref in common_dir
-    let loose_in_common = common_dir.join(ref_path);
-    if let Ok(content) = fs::read_to_string(&loose_in_common) {
-        let trimmed = content.trim();
-        if is_valid_commit_sha(trimmed) {
-            return Some(trimmed.to_string());
-        }
-    }
+fn resolve_ref_sha(
+    gitdir: &Path,
+    common_dir: &Path,
+    ref_path: &str,
+) -> Result<Option<String>, GitDiscoveryError> {
+    const MAX_REF_DEPTH: usize = 8;
+    let mut current = ref_path.to_string();
+    let mut seen = HashSet::new();
 
-    // 3. Packed-refs in common_dir
-    let packed_refs = common_dir.join("packed-refs");
-    if let Ok(content) = fs::read_to_string(&packed_refs) {
-        for line in content.lines() {
-            let line = line.trim();
-            if line.starts_with('#') || line.starts_with('^') || line.is_empty() {
+    for _ in 0..MAX_REF_DEPTH {
+        if !seen.insert(current.clone()) {
+            return Err(GitDiscoveryError::InvalidReference(format!(
+                "symbolic ref cycle detected while resolving '{ref_path}'"
+            )));
+        }
+
+        let loose_in_gitdir = gitdir.join(&current);
+        if let Ok(content) = fs::read_to_string(&loose_in_gitdir) {
+            let trimmed = content.trim();
+            if is_valid_commit_sha(trimmed) {
+                return Ok(Some(trimmed.to_string()));
+            }
+            if let Some(next) = trimmed.strip_prefix("ref:") {
+                let next = next.trim();
+                if next.is_empty() {
+                    return Err(GitDiscoveryError::InvalidReference(format!(
+                        "empty symbolic ref target in '{}'",
+                        loose_in_gitdir.display()
+                    )));
+                }
+                current = next.to_string();
                 continue;
             }
-            let mut parts = line.split_whitespace();
-            if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
-                if name == ref_path && is_valid_commit_sha(sha) {
-                    return Some(sha.to_string());
+        }
+
+        let loose_in_common = common_dir.join(&current);
+        if let Ok(content) = fs::read_to_string(&loose_in_common) {
+            let trimmed = content.trim();
+            if is_valid_commit_sha(trimmed) {
+                return Ok(Some(trimmed.to_string()));
+            }
+            if let Some(next) = trimmed.strip_prefix("ref:") {
+                let next = next.trim();
+                if next.is_empty() {
+                    return Err(GitDiscoveryError::InvalidReference(format!(
+                        "empty symbolic ref target in '{}'",
+                        loose_in_common.display()
+                    )));
+                }
+                current = next.to_string();
+                continue;
+            }
+        }
+
+        let packed_refs = common_dir.join("packed-refs");
+        if let Ok(content) = fs::read_to_string(&packed_refs) {
+            for line in content.lines() {
+                let line = line.trim();
+                if line.starts_with('#') || line.starts_with('^') || line.is_empty() {
+                    continue;
+                }
+                let mut parts = line.split_whitespace();
+                if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
+                    if name == current && is_valid_commit_sha(sha) {
+                        return Ok(Some(sha.to_string()));
+                    }
                 }
             }
         }
+
+        return Ok(None);
     }
 
-    None
+    Err(GitDiscoveryError::InvalidReference(format!(
+        "symbolic ref depth exceeded while resolving '{ref_path}'"
+    )))
 }
 
 fn run_git_rev_parse(worktree_root: &Path) -> Option<String> {
@@ -194,13 +241,10 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
         }
 
         let target_path = PathBuf::from(raw_target);
-        let resolved = if target_path.is_relative()
-            && !raw_target.starts_with('/')
-            && !raw_target.starts_with('\\')
-        {
-            worktree_root.join(&target_path)
-        } else {
+        let resolved = if is_absolute_gitdir_path(raw_target) {
             target_path
+        } else {
+            worktree_root.join(&target_path)
         };
 
         if !resolved.is_dir() {
@@ -212,19 +256,19 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
 
         let commondir_file = resolved.join("commondir");
         let common = if commondir_file.is_file() {
-            if let Ok(cd_content) = fs::read_to_string(&commondir_file) {
-                let cd_trimmed = cd_content.trim();
-                let cd_path = PathBuf::from(cd_trimmed);
-                if cd_path.is_relative()
-                    && !cd_trimmed.starts_with('/')
-                    && !cd_trimmed.starts_with('\\')
-                {
-                    resolved.join(&cd_path)
-                } else {
-                    cd_path
-                }
+            let cd_content = fs::read_to_string(&commondir_file)?;
+            let cd_trimmed = cd_content.trim();
+            if cd_trimmed.is_empty() {
+                return Err(GitDiscoveryError::CorruptPointerFile {
+                    path: commondir_file.clone(),
+                    reason: "commondir file is empty".to_string(),
+                });
+            }
+            let cd_path = PathBuf::from(cd_trimmed);
+            if is_absolute_gitdir_path(cd_trimmed) {
+                cd_path
             } else {
-                resolved.clone()
+                resolved.join(&cd_path)
             }
         } else {
             resolved.clone()
@@ -256,7 +300,7 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
             ref_path.to_string()
         };
 
-        let commit_sha = resolve_ref_sha(&resolved_gitdir, &common_dir, ref_path)
+        let commit_sha = resolve_ref_sha(&resolved_gitdir, &common_dir, ref_path)?
             .or_else(|| run_git_rev_parse(&worktree_root));
 
         match commit_sha {
@@ -277,5 +321,180 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
         Err(GitDiscoveryError::InvalidReference(format!(
             "malformed HEAD contents: '{head_trimmed}'"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "canary-git-discovery-{prefix}-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).expect("failed to create scratch directory");
+            Scratch(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn init_gitdir(root: &Path) -> PathBuf {
+        let git_dir = root.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        git_dir
+    }
+
+    #[test]
+    fn resolve_head_reports_unborn_branch() {
+        let scratch = Scratch::new("unborn");
+        let git_dir = init_gitdir(scratch.path());
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let err = resolve_head(scratch.path()).unwrap_err();
+        match err {
+            GitDiscoveryError::InvalidReference(msg) => {
+                assert!(msg.contains("refs/heads/main"), "{msg}");
+            }
+            other => panic!("expected InvalidReference, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_supports_nested_branch_names() {
+        let scratch = Scratch::new("nested");
+        let git_dir = init_gitdir(scratch.path());
+        std::fs::create_dir_all(git_dir.join("refs/heads/feat/sub")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/feat/sub/topic\n").unwrap();
+        std::fs::write(
+            git_dir.join("refs/heads/feat/sub/topic"),
+            format!("{sha}\n"),
+        )
+        .unwrap();
+
+        let head = resolve_head(scratch.path()).expect("nested branch should resolve");
+        assert_eq!(head.commit(), sha);
+        assert_eq!(head.branch(), Some("feat/sub/topic"));
+        assert!(!head.is_detached());
+    }
+
+    #[test]
+    fn resolve_head_supports_non_branch_symbolic_refs() {
+        let scratch = Scratch::new("tag-ref");
+        let git_dir = init_gitdir(scratch.path());
+        std::fs::create_dir_all(git_dir.join("refs/tags")).unwrap();
+        let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/tags/v1.0\n").unwrap();
+        std::fs::write(git_dir.join("refs/tags/v1.0"), format!("{sha}\n")).unwrap();
+
+        let head = resolve_head(scratch.path()).expect("tag ref should resolve");
+        assert_eq!(head.commit(), sha);
+        assert_eq!(head.branch(), Some("refs/tags/v1.0"));
+    }
+
+    #[test]
+    fn head_info_helpers_and_context_conversion_work() {
+        let head = HeadInfo::new("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Some("main"));
+        assert_eq!(head.commit(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(head.branch(), Some("main"));
+        assert!(!head.is_detached());
+
+        let ctx: canary_core::GitContext = head.clone().into();
+        assert_eq!(ctx.commit.as_deref(), Some(head.commit()));
+        assert_eq!(ctx.branch.as_deref(), head.branch());
+        assert_eq!(ctx.is_dirty, None);
+
+        let detached = HeadInfo::new("cccccccccccccccccccccccccccccccccccccccc", None::<String>);
+        assert!(detached.is_detached());
+        assert_eq!(detached.branch(), None);
+    }
+
+    #[test]
+    fn resolve_ref_sha_follows_chained_symbolic_refs() {
+        let scratch = Scratch::new("chain");
+        let git_dir = init_gitdir(scratch.path());
+        let sha = "dddddddddddddddddddddddddddddddddddddddd";
+        std::fs::write(git_dir.join("refs/heads/alias"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(git_dir.join("refs/heads/main"), format!("{sha}\n")).unwrap();
+
+        let resolved = resolve_ref_sha(&git_dir, &git_dir, "refs/heads/alias").unwrap();
+        assert_eq!(resolved.as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn resolve_ref_sha_detects_symbolic_ref_cycles() {
+        let scratch = Scratch::new("cycle");
+        let git_dir = init_gitdir(scratch.path());
+        std::fs::write(git_dir.join("refs/heads/a"), "ref: refs/heads/b\n").unwrap();
+        std::fs::write(git_dir.join("refs/heads/b"), "ref: refs/heads/a\n").unwrap();
+
+        let err = resolve_ref_sha(&git_dir, &git_dir, "refs/heads/a").unwrap_err();
+        match err {
+            GitDiscoveryError::InvalidReference(msg) => assert!(msg.contains("cycle"), "{msg}"),
+            other => panic!("expected InvalidReference, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_rejects_empty_commondir_file() {
+        let scratch = Scratch::new("empty-commondir");
+        let worktree_root = scratch.path().join("wt");
+        let gitdir = scratch.path().join("actual-gitdir");
+        std::fs::create_dir_all(&worktree_root).unwrap();
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(
+            worktree_root.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        std::fs::write(gitdir.join("commondir"), "\n").unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let err = resolve_head(&worktree_root).unwrap_err();
+        match err {
+            GitDiscoveryError::CorruptPointerFile { path, reason } => {
+                assert!(path.ends_with("commondir"));
+                assert!(reason.contains("empty"), "{reason}");
+            }
+            other => panic!("expected CorruptPointerFile, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_treats_windows_drive_gitdir_as_absolute() {
+        let scratch = Scratch::new("win-drive");
+        let worktree_root = scratch.path().join("wt");
+        std::fs::create_dir_all(&worktree_root).unwrap();
+        std::fs::write(worktree_root.join(".git"), "gitdir: C:\\repo\\.git\n").unwrap();
+
+        let err = resolve_head(&worktree_root).unwrap_err();
+        match err {
+            GitDiscoveryError::DanglingPointer { target, .. } => {
+                assert_eq!(target, PathBuf::from("C:\\repo\\.git"));
+            }
+            other => panic!("expected DanglingPointer, got {other:?}"),
+        }
     }
 }

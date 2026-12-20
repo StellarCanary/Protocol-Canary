@@ -26,6 +26,7 @@ P30_RPC_IDS = (
     "p30-rpc-get-ledgers-bounded-page",
     "p30-rpc-get-transactions-bounded-page",
     "p30-rpc-health-shape",
+    "p30-rpc-network",
     "p30-rpc-version-info-protocol-30",
     "p30-soroban-native-asset-name",
     "p30-soroban-sim-error-missing-contract",

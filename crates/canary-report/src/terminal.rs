@@ -100,8 +100,7 @@ impl TerminalReporter {
                 Some(observed) => {
                     let _ = writeln!(
                         out,
-                        "Network: {} (observed protocol {observed})",
-                        network_name
+                        "Network: {network_name} (observed protocol {observed})"
                     );
                 }
                 None => {
@@ -113,7 +112,7 @@ impl TerminalReporter {
                             escape_controls(err)
                         );
                     } else {
-                        let _ = writeln!(out, "Network: {} (protocol not observed)", network_name);
+                        let _ = writeln!(out, "Network: {network_name} (protocol not observed)");
                     }
                 }
             }

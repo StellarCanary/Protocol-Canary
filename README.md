@@ -17,7 +17,7 @@ application or piece of infrastructure remains compatible with a target
 Stellar protocol version. It runs a set of deterministic compatibility
 assertions ("fixtures") against three surfaces a Stellar project typically
 depends on: XDR encoding/decoding, Stellar RPC responses, and Soroban
-transaction simulation.
+transaction simulations.
 
 ## Why it exists
 

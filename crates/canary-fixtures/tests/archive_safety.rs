@@ -565,7 +565,9 @@ fn negative_symlink_with_trailing_slash_rejected() {
         Err(ArchiveSafetyError::UnsupportedEntryType { entry_type, .. }) => {
             assert!(entry_type.contains("symbolic link"));
         }
-        other => panic!("Expected UnsupportedEntryType for symlink with trailing '/', got {other:?}"),
+        other => {
+            panic!("Expected UnsupportedEntryType for symlink with trailing '/', got {other:?}")
+        }
     }
     sandbox.assert_nothing_written_outside();
 }
@@ -1067,5 +1069,104 @@ fn successful_extraction_is_not_cleaned_up() {
     assert_eq!(
         std::fs::read_to_string(sandbox.dest.join("pack/ok.txt")).unwrap(),
         "kept"
+    );
+}
+
+#[test]
+fn directory_entry_colliding_with_existing_file_returns_destination_error() {
+    let sandbox = TestSandbox::new("dir-over-file");
+    std::fs::write(sandbox.dest.join("collision"), b"existing regular file").unwrap();
+    let archive = ArchiveFixtureBuilder::new().directory("collision").build();
+
+    let result = extract_archive(archive.as_slice(), &sandbox.dest);
+    assert!(
+        matches!(result, Err(ArchiveSafetyError::DestinationError { .. })),
+        "expected DestinationError on directory-over-file collision, got {result:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_created_parent_directories_have_0755_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = TestSandbox::new("auto-parent-perms");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("nested/sub/file.txt", b"hello")
+        .build();
+
+    extract_archive(archive.as_slice(), &sandbox.dest).unwrap();
+    for dir in ["nested", "nested/sub"] {
+        let mode = std::fs::metadata(sandbox.dest.join(dir))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755, "expected 0o755 on {dir}, got 0o{mode:o}");
+    }
+}
+
+#[test]
+fn failed_extraction_into_new_destination_removes_created_dest_dir() {
+    let sandbox = TestSandbox::new("new-dest-cleanup");
+    let new_dest = sandbox.dir.join("fresh_dest");
+    assert!(!new_dest.exists());
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("ok.txt", b"written")
+        .symlink("bad", "/etc/passwd")
+        .build();
+
+    assert!(extract_archive(archive.as_slice(), &new_dest).is_err());
+    assert!(
+        !new_dest.exists(),
+        "newly created destination directory should be removed after failed extraction"
+    );
+}
+
+#[test]
+fn total_byte_limit_checked_before_creating_next_output_file() {
+    let sandbox = TestSandbox::new("total-limit-before-create");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("first.txt", b"123456")
+        .file("second.txt", b"789012")
+        .build();
+
+    let limits = ArchiveLimits {
+        max_total_bytes: 10,
+        ..ArchiveLimits::default()
+    };
+    let result = extract_archive_with_limits(archive.as_slice(), &sandbox.dest, &limits);
+    assert!(matches!(
+        result,
+        Err(ArchiveSafetyError::TotalSizeLimitExceeded { .. })
+    ));
+    assert!(!sandbox.dest.join("second.txt").exists());
+}
+
+#[test]
+fn directory_entry_with_nonzero_size_is_rejected() {
+    let sandbox = TestSandbox::new("dir-nonzero-size");
+    let mut tar_buf = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_buf);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(0o755);
+        header.set_size(4);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "bad_dir/", &b"abcd"[..])
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    std::io::Write::write_all(&mut gz, &tar_buf).unwrap();
+    let archive = gz.finish().unwrap();
+
+    let result = extract_archive(archive.as_slice(), &sandbox.dest);
+    assert!(
+        matches!(result, Err(ArchiveSafetyError::InvalidPath { .. })),
+        "expected InvalidPath for directory with non-zero size, got {result:?}"
     );
 }

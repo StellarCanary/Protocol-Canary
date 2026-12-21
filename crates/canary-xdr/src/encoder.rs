@@ -206,11 +206,11 @@ pub fn encode_signer_key(key: &SignerKey) -> Result<String, stellar_xdr::Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stellar_xdr::Limits;
     use crate::decoder::{
         decode, decode_ledger_close_meta, decode_ledger_entry, decode_ledger_header,
         decode_transaction_envelope, DecodedValue, XdrTypeName,
     };
+    use stellar_xdr::Limits;
     use stellar_xdr::{
         ContractExecutable, ContractId, Hash, MuxedContract, MuxedEd25519Account, ScAddress, ScVal,
         StellarValue, Uint256,

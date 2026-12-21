@@ -91,18 +91,21 @@ async fn get_transactions_rejects_invalid_start_ledger_or_limit_before_sending()
         .get_transactions(0, None, None)
         .await
         .expect_err("startLedger 0 must fail");
-    assert!(matches!(err_ledger, RpcError::InvalidRequest { .. }));
+    assert!(matches!(err_ledger, RpcError::InvalidArgument { .. }));
 
     for bad_limit in [0, 10_001] {
         let err_limit = client
             .get_transactions(1, None, Some(bad_limit))
             .await
             .expect_err("out-of-range limit must fail");
-        assert!(matches!(err_limit, RpcError::InvalidRequest { .. }));
+        assert!(matches!(err_limit, RpcError::InvalidArgument { .. }));
     }
 
     let requests = server.received_requests().await.unwrap();
-    assert!(requests.is_empty(), "invalid params must not send HTTP calls");
+    assert!(
+        requests.is_empty(),
+        "invalid params must not send HTTP calls"
+    );
 }
 
 #[tokio::test]

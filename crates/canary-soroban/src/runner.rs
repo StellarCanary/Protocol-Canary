@@ -281,12 +281,10 @@ impl SorobanFixture {
                                 "expect.return_val is not valid base64 ScVal XDR: {e}"
                             ))
                         })?,
-                    _ => {
-                        return Err(invalid(
-                            "expect.return_val must be a { kind, value } table or base64 XDR string"
-                                .to_string(),
-                        ))
-                    }
+                    _ => return Err(invalid(
+                        "expect.return_val must be a { kind, value } table or base64 XDR string"
+                            .to_string(),
+                    )),
                 };
                 Some(scval)
             }
@@ -738,7 +736,11 @@ fn evaluate(
                 "simulation succeeded, but simulation assertions were not satisfied"
             };
             unmet_auth.extend(unmet_other);
-            (Status::Fail, summary.to_string(), Some(unmet_auth.join("\n")))
+            (
+                Status::Fail,
+                summary.to_string(),
+                Some(unmet_auth.join("\n")),
+            )
         }
         SorobanAssertion::SimulationError { message_contains } => {
             if response.succeeded() {

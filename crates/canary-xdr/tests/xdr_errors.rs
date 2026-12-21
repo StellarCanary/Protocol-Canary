@@ -508,6 +508,10 @@ fn encoding_every_decoded_variant_is_total() {
         DecodedValue::Asset(Asset::default()),
         DecodedValue::MuxedAccount(MuxedAccount::default()),
         DecodedValue::SignerKey(SignerKey::default()),
+        DecodedValue::TransactionResult(Box::default()),
+        DecodedValue::TransactionMeta(Box::default()),
+        DecodedValue::SorobanTransactionMeta(Box::default()),
+        DecodedValue::DiagnosticEvent(stellar_xdr::DiagnosticEvent::default()),
     ];
 
     for value in &variants {
@@ -531,6 +535,10 @@ fn encoding_every_decoded_variant_is_total() {
             DecodedValue::Asset(_) => XdrTypeName::Asset,
             DecodedValue::MuxedAccount(_) => XdrTypeName::MuxedAccount,
             DecodedValue::SignerKey(_) => XdrTypeName::SignerKey,
+            DecodedValue::TransactionResult(_) => XdrTypeName::TransactionResult,
+            DecodedValue::TransactionMeta(_) => XdrTypeName::TransactionMeta,
+            DecodedValue::SorobanTransactionMeta(_) => XdrTypeName::SorobanTransactionMeta,
+            DecodedValue::DiagnosticEvent(_) => XdrTypeName::DiagnosticEvent,
         };
 
         let encoded = encode(value).expect("encoding a decoded value cannot fail");

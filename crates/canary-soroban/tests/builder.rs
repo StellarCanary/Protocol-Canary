@@ -913,7 +913,10 @@ fn rejects_empty_wasm_or_invalid_source_in_upload_wasm() {
         sequence_number: 1,
     })
     .unwrap_err();
-    assert!(matches!(source_err, BuilderError::InvalidSourceAccount { .. }));
+    assert!(matches!(
+        source_err,
+        BuilderError::InvalidSourceAccount { .. }
+    ));
 }
 
 #[test]

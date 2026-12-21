@@ -134,6 +134,18 @@ pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
     // the same bytes below.
     let mut toml_texts: BTreeMap<String, String> = BTreeMap::new();
     for (relative, absolute) in &tomls {
+        let meta = std::fs::symlink_metadata(absolute).map_err(|e| io_error(absolute, e))?;
+        if meta.file_type().is_symlink() {
+            return Err(PackError::SymbolicLink {
+                path: absolute.clone(),
+            });
+        }
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(PackError::Limit(format!(
+                "{relative} is {} bytes, over the {MAX_FILE_BYTES}-byte per-file maximum",
+                meta.len()
+            )));
+        }
         members.insert(relative.clone(), absolute.clone());
         let text = std::fs::read_to_string(absolute).map_err(|e| io_error(absolute, e))?;
         let table: toml::Table =
@@ -526,5 +538,16 @@ kind = \"field-exists\"\nfield = \"passphrase\"\n";
         let big = vec![b'#'; (MAX_FILE_BYTES + 1) as usize];
         put(&dir.path, "big.toml", &big);
         assert!(matches!(pack_digest(&dir.path), Err(PackError::Limit(_))));
+    }
+
+    #[test]
+    fn oversized_toml_is_rejected_before_reading_contents() {
+        let dir = temp_dir("pack-big-non-utf8");
+        let oversized_invalid_utf8 = vec![0xff; (MAX_FILE_BYTES + 1) as usize];
+        put(&dir.path, "bad.toml", &oversized_invalid_utf8);
+        assert!(
+            matches!(pack_digest(&dir.path), Err(PackError::Limit(_))),
+            "oversized .toml must fail with Limit before read_to_string"
+        );
     }
 }

@@ -536,17 +536,13 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
         XdrTypeName::StellarValue => {
             StellarValue::from_xdr_base64(base64, limits).map(DecodedValue::StellarValue)
         }
-        XdrTypeName::ContractExecutable => {
-            ContractExecutable::from_xdr_base64(base64, limits)
-                .map(DecodedValue::ContractExecutable)
-        }
+        XdrTypeName::ContractExecutable => ContractExecutable::from_xdr_base64(base64, limits)
+            .map(DecodedValue::ContractExecutable),
         XdrTypeName::ScVal => {
             stellar_xdr::ScVal::from_xdr_base64(base64, limits).map(DecodedValue::ScVal)
         }
-        XdrTypeName::TransactionEnvelope => {
-            TransactionEnvelope::from_xdr_base64(base64, limits)
-                .map(|envelope| DecodedValue::TransactionEnvelope(Box::new(envelope)))
-        }
+        XdrTypeName::TransactionEnvelope => TransactionEnvelope::from_xdr_base64(base64, limits)
+            .map(|envelope| DecodedValue::TransactionEnvelope(Box::new(envelope))),
         XdrTypeName::LedgerEntry => LedgerEntry::from_xdr_base64(base64, limits)
             .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
         XdrTypeName::LedgerKey => LedgerKey::from_xdr_base64(base64, limits)
@@ -555,18 +551,17 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
             .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
         XdrTypeName::LedgerCloseMeta => LedgerCloseMeta::from_xdr_base64(base64, limits)
             .map(|meta| DecodedValue::LedgerCloseMeta(Box::new(meta))),
-        XdrTypeName::ConfigSettingEntry => {
-            ConfigSettingEntry::from_xdr_base64(base64, limits)
-                .map(DecodedValue::ConfigSettingEntry)
-        }
+        XdrTypeName::ConfigSettingEntry => ConfigSettingEntry::from_xdr_base64(base64, limits)
+            .map(DecodedValue::ConfigSettingEntry),
         XdrTypeName::TtlEntry => {
             TtlEntry::from_xdr_base64(base64, limits).map(DecodedValue::TtlEntry)
         }
         XdrTypeName::AccountEntry => {
             AccountEntry::from_xdr_base64(base64, limits).map(DecodedValue::AccountEntry)
         }
-        XdrTypeName::TrustLineEntry => TrustLineEntry::from_xdr_base64(base64, limits)
-            .map(DecodedValue::TrustLineEntry),
+        XdrTypeName::TrustLineEntry => {
+            TrustLineEntry::from_xdr_base64(base64, limits).map(DecodedValue::TrustLineEntry)
+        }
         XdrTypeName::OfferEntry => {
             OfferEntry::from_xdr_base64(base64, limits).map(DecodedValue::OfferEntry)
         }
@@ -577,13 +572,9 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
             ClaimableBalanceEntry::from_xdr_base64(base64, limits)
                 .map(DecodedValue::ClaimableBalanceEntry)
         }
-        XdrTypeName::LiquidityPoolEntry => {
-            LiquidityPoolEntry::from_xdr_base64(base64, limits)
-                .map(DecodedValue::LiquidityPoolEntry)
-        }
-        XdrTypeName::Asset => {
-            Asset::from_xdr_base64(base64, limits).map(DecodedValue::Asset)
-        }
+        XdrTypeName::LiquidityPoolEntry => LiquidityPoolEntry::from_xdr_base64(base64, limits)
+            .map(DecodedValue::LiquidityPoolEntry),
+        XdrTypeName::Asset => Asset::from_xdr_base64(base64, limits).map(DecodedValue::Asset),
         XdrTypeName::MuxedAccount => {
             MuxedAccount::from_xdr_base64(base64, limits).map(DecodedValue::MuxedAccount)
         }
@@ -598,8 +589,9 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
             SorobanTransactionMeta::from_xdr_base64(base64, limits)
                 .map(|meta| DecodedValue::SorobanTransactionMeta(Box::new(meta)))
         }
-        XdrTypeName::DiagnosticEvent => DiagnosticEvent::from_xdr_base64(base64, limits)
-            .map(DecodedValue::DiagnosticEvent),
+        XdrTypeName::DiagnosticEvent => {
+            DiagnosticEvent::from_xdr_base64(base64, limits).map(DecodedValue::DiagnosticEvent)
+        }
     }
 }
 

@@ -89,13 +89,17 @@ async fn get_transaction_rejects_invalid_hash_without_sending_request() {
     let server = MockServer::start().await;
     let client = HttpRpcClient::new(server.uri());
 
-    for bad in ["", "abc", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+    for bad in [
+        "",
+        "abc",
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    ] {
         let err = client
             .get_transaction(bad)
             .await
             .expect_err("invalid hash must fail");
         assert!(
-            matches!(err, RpcError::InvalidRequest { .. }),
+            matches!(err, RpcError::InvalidArgument { .. }),
             "{bad:?}: {err:?}"
         );
     }
@@ -144,8 +148,5 @@ async fn get_transaction_maps_json_rpc_error_payloads() {
         .get_transaction(VALID_HASH)
         .await
         .expect_err("JSON-RPC error must fail");
-    assert!(matches!(
-        err,
-        RpcError::JsonRpcError { code: -32602, .. }
-    ));
+    assert!(matches!(err, RpcError::JsonRpcError { code: -32602, .. }));
 }

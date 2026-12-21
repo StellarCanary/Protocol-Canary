@@ -7,12 +7,13 @@
 
 use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract, Strkey};
 use stellar_xdr::{
-    AccountId, ContractExecutable, ContractId, ContractIdPreimage, ContractIdPreimageFromAddress,
-    CreateContractArgsV2, Duration, Hash, HostFunction, Int128Parts, Int256Parts,
-    InvokeContractArgs, InvokeHostFunctionOp, Limits, Memo, MuxedAccount, MuxedEd25519Account,
-    Operation, OperationBody, Preconditions, PublicKey, ScAddress, ScBytes, ScMap, ScMapEntry,
-    ScString, ScSymbol, ScVal, ScVec, SequenceNumber, TimePoint, Transaction, TransactionEnvelope,
-    TransactionExt, TransactionV1Envelope, UInt128Parts, UInt256Parts, Uint256, VecM, WriteXdr,
+    AccountId, BytesM, ContractExecutable, ContractId, ContractIdPreimage,
+    ContractIdPreimageFromAddress, CreateContractArgsV2, Duration, Hash, HostFunction, Int128Parts,
+    Int256Parts, InvokeContractArgs, InvokeHostFunctionOp, Limits, Memo, MuxedAccount,
+    MuxedEd25519Account, Operation, OperationBody, Preconditions, PublicKey, ScAddress, ScBytes,
+    ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec, SequenceNumber, TimePoint, Transaction,
+    TransactionEnvelope, TransactionExt, TransactionV1Envelope, UInt128Parts, UInt256Parts,
+    Uint256, VecM, WriteXdr,
 };
 
 /// Deepest nesting of `Vec`/`Map` containers an argument may have.
@@ -560,7 +561,9 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
         }
         Ok(_) => Err(conversion_error(
             "address",
-            format!("{value:?} is not a G... account, C... contract, or M... muxed account address"),
+            format!(
+                "{value:?} is not a G... account, C... contract, or M... muxed account address"
+            ),
         )),
         Err(error) => Err(conversion_error(
             "address",
@@ -791,7 +794,7 @@ pub fn build_upload_wasm_transaction_envelope(
             "wasm bytecode must not be empty".to_string(),
         ));
     }
-    let wasm = VecM::try_from(spec.wasm.clone())
+    let wasm = BytesM::try_from(spec.wasm.clone())
         .map_err(|e| BuilderError::InvalidArgument(e.to_string()))?;
     build_host_function_envelope(
         &spec.source_account,

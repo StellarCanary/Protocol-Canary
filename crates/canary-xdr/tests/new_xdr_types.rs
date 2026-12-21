@@ -29,9 +29,8 @@ use canary_xdr::{
 use stellar_xdr::{
     AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
     ConfigSettingEntry, DataEntry, DiagnosticEvent, Hash, LedgerKey, LiquidityPoolEntry,
-    MuxedAccount, MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, SorobanTransactionMeta,
-    TransactionMeta, TransactionMetaV4, TransactionResult, TrustLineEntry, TtlEntry, Uint256,
-    WriteXdr,
+    MuxedAccount, MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TransactionMeta,
+    TransactionMetaV4, TrustLineEntry, TtlEntry, Uint256, WriteXdr,
 };
 
 fn assert_generic_roundtrip(type_name: XdrTypeName, value: &DecodedValue) {
@@ -465,7 +464,7 @@ fn transaction_result_meta_soroban_meta_and_diagnostic_event_roundtrip_and_rejec
     let cases = [
         (
             XdrTypeName::TransactionResult,
-            DecodedValue::TransactionResult(Box::new(TransactionResult::default())),
+            DecodedValue::TransactionResult(Box::default()),
         ),
         (
             XdrTypeName::TransactionMeta,
@@ -475,7 +474,7 @@ fn transaction_result_meta_soroban_meta_and_diagnostic_event_roundtrip_and_rejec
         ),
         (
             XdrTypeName::SorobanTransactionMeta,
-            DecodedValue::SorobanTransactionMeta(Box::new(SorobanTransactionMeta::default())),
+            DecodedValue::SorobanTransactionMeta(Box::default()),
         ),
         (
             XdrTypeName::DiagnosticEvent,

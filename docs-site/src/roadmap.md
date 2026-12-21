@@ -12,17 +12,20 @@ or contributor) picks them up.
   not expose the host functionality the intended fixture would need. See
   [Protocol 28](./protocol-28.md). Track upstream SDK releases and add
   the fixture (in `ProtocolCanary-Fixtures`) once that changes.
-- **More RPC compatibility assertions.** Only `getNetwork` has a fixture
-  today; `getLatestLedger` is supported by `canary-rpc` but unused by any
-  shipped fixture.
+- **More RPC compatibility assertions.** `canary-rpc` already supports
+  9 Stellar RPC methods (`getNetwork`, `getLatestLedger`, `getHealth`,
+  `getVersionInfo`, `getFeeStats`, `getLedgerEntries`, `getLedgers`,
+  `getTransaction`, `getTransactions`, plus `getEvents` and
+  `simulateTransaction`), while additional shipped fixtures continue to
+  expand coverage across those methods.
 
 ## Medium term
 
-- **Protocol 29 support**, once its CAPs are finalized and released
-  upstream — a new protocol pack entry, plus fixtures in
-  `ProtocolCanary-Fixtures`, following the same process as Protocol 28.
-  **No release currently supports Protocol 29 or any version beyond 28** —
-  do not infer support from this roadmap entry.
+- **Protocol 29 and Protocol 30 completion.** Protocol 30 already has
+  offline XDR test vectors and CAP-84/CAP-87/CAP-88 conformance in CI;
+  live-verified Protocol 30 RPC and Soroban simulation fixtures (such as
+  live CAP-87 contract simulation) remain in progress before switching
+  the default protocol.
 - **Expanded Soroban compatibility assertions** beyond the current
   construct → simulate → result smoke fixture, covering more host
   functions as they stabilize.

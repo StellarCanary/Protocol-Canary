@@ -553,6 +553,23 @@ fn negative_symlink_escape_rejected() {
     sandbox.assert_nothing_written_outside();
 }
 
+#[test]
+fn negative_symlink_with_trailing_slash_rejected() {
+    let sandbox = TestSandbox::new("symlink-trailing-slash");
+    let archive = ArchiveFixtureBuilder::new()
+        .symlink("dir_link/", "../outside_sentinel.txt")
+        .build();
+
+    let result = extract_archive(archive.as_slice(), &sandbox.dest);
+    match result {
+        Err(ArchiveSafetyError::UnsupportedEntryType { entry_type, .. }) => {
+            assert!(entry_type.contains("symbolic link"));
+        }
+        other => panic!("Expected UnsupportedEntryType for symlink with trailing '/', got {other:?}"),
+    }
+    sandbox.assert_nothing_written_outside();
+}
+
 /// A symlinked directory that already exists inside the destination must not
 /// be followed when the archive creates a file beneath it.
 #[cfg(unix)]

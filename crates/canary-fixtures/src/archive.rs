@@ -342,7 +342,6 @@ fn perform_extraction<R: Read>(
             });
         }
 
-        let is_dir_by_path = path_str.ends_with('/');
         let normalized = path_str.trim_end_matches('/');
         if normalized.is_empty() {
             return Err(ArchiveSafetyError::AbsolutePath {
@@ -381,7 +380,7 @@ fn perform_extraction<R: Read>(
 
         // Validate entry type
         let entry_type = entry.header().entry_type();
-        let is_dir = entry_type.is_dir() || is_dir_by_path;
+        let is_dir = entry_type.is_dir();
         let is_file = entry_type.is_file() || entry_type == EntryType::Continuous;
 
         if !is_dir && !is_file {

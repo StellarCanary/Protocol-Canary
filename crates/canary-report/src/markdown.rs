@@ -171,7 +171,7 @@ impl MarkdownReporter {
     ///
     /// Report-supplied strings (result ids, summaries, diagnostic lines and
     /// verbose skip reasons) are written as literal text through
-    /// [`markdown_text`], so their content cannot alter the report's
+    /// `markdown_text`, so their content cannot alter the report's
     /// structure.
     ///
     /// # Returns
@@ -350,7 +350,7 @@ impl MarkdownReporter {
     /// changed check (with a collapsed `<details>` section for unchanged
     /// ones), and a missing-checks table when coverage was lost. Check ids
     /// come from untrusted report files, so every cell is passed through
-    /// [`comparison_cell`]. The output is deterministic for a given
+    /// `comparison_cell`. The output is deterministic for a given
     /// [`Comparison`] — no timestamps, no paths.
     ///
     /// # Examples

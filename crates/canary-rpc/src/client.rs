@@ -718,7 +718,7 @@ impl HttpRpcClient {
     /// where `1/3` is the attempt number against the configured attempt
     /// budget, `124ms` is that attempt's own duration (the backoff sleep
     /// between attempts is not counted), and the URL is passed through
-    /// [`scrub_url`] so basic-auth credentials and query tokens never reach
+    /// `scrub_url` so basic-auth credentials and query tokens never reach
     /// a log or CI transcript (CF-08 section 3.5).
     ///
     /// The default is off: a client built without this method emits no

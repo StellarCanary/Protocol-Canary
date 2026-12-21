@@ -17,4 +17,4 @@ pub use runner::{
     AuthExpectation, DefaultSorobanRunner, SorobanAssertion, SorobanFixture, SorobanFixtureError,
     SorobanRunner,
 };
-pub use simulation::simulate;
+pub use simulation::{simulate, simulate_with_options, SimulationOptions};

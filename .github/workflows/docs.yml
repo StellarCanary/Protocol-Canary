@@ -31,7 +31,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Cache mdBook
+        id: cache-mdbook
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /usr/local/bin/mdbook
+          key: ${{ runner.os }}-mdbook-${{ env.MDBOOK_VERSION }}-v1
+
       - name: Install mdBook
+        if: steps.cache-mdbook.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/mdbook-${MDBOOK_VERSION}.tar.gz"
@@ -57,7 +65,15 @@ jobs:
         working-directory: docs-site
         run: mdbook build
 
+      - name: Cache lychee
+        id: cache-lychee
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: /usr/local/bin/lychee
+          key: ${{ runner.os }}-lychee-${{ env.LYCHEE_VERSION }}-v1
+
       - name: Install lychee
+        if: steps.cache-lychee.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/lychee-${LYCHEE_VERSION}.tar.gz"

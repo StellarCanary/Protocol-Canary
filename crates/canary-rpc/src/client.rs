@@ -1891,6 +1891,8 @@ mod tests {
         let response = client
             .simulate_transaction(SimulationRequest {
                 transaction: "AAAA".to_string(),
+                resource_config: None,
+                auth_mode: None,
             })
             .await
             .expect("ok");

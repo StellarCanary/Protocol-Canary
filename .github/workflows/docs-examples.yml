@@ -33,5 +33,5 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: cargo test -p canary-cli --test docs_examples
-        run: cargo test -p canary-cli --test docs_examples
+      - name: cargo test -p canary-cli --locked --test docs_examples --test doc_scval_examples --test exit_code_docs
+        run: cargo test -p canary-cli --locked --test docs_examples --test doc_scval_examples --test exit_code_docs

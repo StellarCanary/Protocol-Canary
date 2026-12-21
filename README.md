@@ -10,7 +10,7 @@ Rehearse Stellar protocol upgrades before they reach your production stack.
 
 [Documentation](https://stellarcanary.github.io/Protocol-Canary/) | [Fixtures](https://github.com/StellarCanary/ProtocolCanary-Fixtures) | [Action](https://github.com/StellarCanary/ProtocolCanary-Action)
 
-## What is Protocol Canary?
+## What exactly is Protocol Canary?
 
 Stellar Protocol Canary is a command-line tool that checks whether a Stellar
 application or piece of infrastructure remains compatible with a target

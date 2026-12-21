@@ -158,14 +158,58 @@ impl DetailedWorkspaceScan {
 /// Discovers the members of the Cargo workspace rooted at `root`.
 ///
 /// Returns an empty scan, with no diagnostic, when `root` has no
-/// `Cargo.toml` or its manifest has no `[workspace]` table with `members`.
+/// `Cargo.toml` or its manifest is a directory. A symlinked, unreadable,
+/// oversized, or unparseable root `Cargo.toml` returns an empty scan with a
+/// [`Diagnostic`].
 pub fn scan_cargo_workspace(root: &Path) -> WorkspaceScan {
+    let mut scan = DetailedWorkspaceScan::default();
     let manifest_path = root.join("Cargo.toml");
-    let Ok(text) = read_limited(&manifest_path) else {
-        return WorkspaceScan::default();
+    let metadata = match std::fs::symlink_metadata(&manifest_path) {
+        Ok(metadata) => metadata,
+        Err(_) => return scan.into_workspace_scan(),
     };
-    let value = text.and_then(|t| toml::from_str::<toml::Value>(&t).ok());
-    scan_cargo_workspace_detailed_from_value(root, value.as_ref()).into_workspace_scan()
+    if metadata.file_type().is_symlink() {
+        push(
+            &mut scan.diagnostics,
+            DiagnosticCode::SymlinkSkipped,
+            "Cargo.toml is a symbolic link and was not followed",
+        );
+        return scan.into_workspace_scan();
+    }
+    if !metadata.is_file() {
+        return scan.into_workspace_scan();
+    }
+    let text = match read_limited(&manifest_path) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            push(
+                &mut scan.diagnostics,
+                DiagnosticCode::ManifestTooLarge,
+                format!("Cargo.toml is larger than {MAX_MANIFEST_BYTES} bytes"),
+            );
+            return scan.into_workspace_scan();
+        }
+        Err(error) => {
+            push(
+                &mut scan.diagnostics,
+                DiagnosticCode::ManifestUnparseable,
+                format!("Cargo.toml could not be read: {error}"),
+            );
+            return scan.into_workspace_scan();
+        }
+    };
+    let value = match toml::from_str::<toml::Value>(&text) {
+        Ok(value) => value,
+        Err(_) => {
+            push(
+                &mut scan.diagnostics,
+                DiagnosticCode::ManifestUnparseable,
+                "Cargo.toml is not valid TOML",
+            );
+            return scan.into_workspace_scan();
+        }
+    };
+    scan_cargo_workspace_detailed_from_value(root, Some(&value)).into_workspace_scan()
 }
 
 /// Scans a Cargo workspace using an already-parsed root `Cargo.toml` value so

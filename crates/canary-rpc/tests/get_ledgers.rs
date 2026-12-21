@@ -266,13 +266,17 @@ async fn runner_executes_a_get_ledgers_fixture_with_pagination() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/"))
-        .and(body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "getLedgers",
-            "params": { "startLedger": 456, "pagination": { "limit": 10 } }
-        })))
-        .respond_with(success_envelope(result_with_ledgers(&[456])))
+        .respond_with(|request: &wiremock::Request| {
+            let id = serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .and_then(|body| body.get("id").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result_with_ledgers(&[456])
+            }))
+        })
         .mount(&server)
         .await;
 

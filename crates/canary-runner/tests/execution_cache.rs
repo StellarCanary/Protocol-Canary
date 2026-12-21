@@ -204,8 +204,28 @@ async fn run_one(
 /// use it.
 const NO_ENDPOINT: &str = "http://127.0.0.1:0";
 
-fn jsonrpc_result(result: Value) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+fn jsonrpc_result(
+    result: Value,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    move |request: &wiremock::Request| {
+        let id = serde_json::from_slice::<Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("id").cloned())
+            .unwrap_or(Value::Null);
+        ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result.clone()
+        }))
+    }
+}
+
+fn jsonrpc_result_delayed(
+    result: Value,
+    delay: Duration,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    let response = jsonrpc_result(result);
+    move |request: &wiremock::Request| response(request).set_delay(delay)
 }
 
 async fn server_answering(result: Value) -> MockServer {
@@ -279,7 +299,10 @@ async fn rpc_assertion_mismatch_is_a_fail_with_the_reason() {
 async fn rpc_timeout_is_an_error_not_a_fail() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(jsonrpc_result(get_network(28)).set_delay(Duration::from_secs(10)))
+        .respond_with(jsonrpc_result_delayed(
+            get_network(28),
+            Duration::from_secs(10),
+        ))
         .mount(&server)
         .await;
     let cache = TempCache::new("rpc-timeout");
@@ -414,7 +437,10 @@ async fn soroban_expected_simulation_failure_is_a_pass() {
 async fn soroban_timeout_is_an_error_not_a_fail() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(jsonrpc_result(simulation_ok()).set_delay(Duration::from_secs(10)))
+        .respond_with(jsonrpc_result_delayed(
+            simulation_ok(),
+            Duration::from_secs(10),
+        ))
         .mount(&server)
         .await;
     let cache = TempCache::new("soroban-timeout");

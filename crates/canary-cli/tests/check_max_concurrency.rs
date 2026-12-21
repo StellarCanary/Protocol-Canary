@@ -76,25 +76,28 @@ fn rpc_fixture(id: &str) -> String {
 }
 
 /// Starts a mock Stellar RPC endpoint that answers every JSON-RPC request
-/// with a valid `getNetwork` result after an artificial delay.
+/// with a valid `getNetwork` result after an artificial delay, echoing the
+/// request ID so repeated calls on one client pass envelope validation.
 fn start_delayed_mock() -> (tokio::runtime::Runtime, MockServer) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let server = rt.block_on(async {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
-            .respond_with(
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("RPC request body is JSON");
                 ResponseTemplate::new(200)
                     .set_delay(RESPONSE_DELAY)
                     .set_body_json(serde_json::json!({
                         "jsonrpc": "2.0",
-                        "id": 1,
+                        "id": body["id"],
                         "result": {
                             "passphrase": TESTNET_PASSPHRASE,
                             "protocolVersion": 28
                         }
-                    })),
-            )
+                    }))
+            })
             .mount(&server)
             .await;
         server

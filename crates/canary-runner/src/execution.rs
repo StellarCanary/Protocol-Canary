@@ -293,6 +293,27 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    fn echo_result(
+        result: serde_json::Value,
+        delay: Option<std::time::Duration>,
+    ) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+        move |request: &wiremock::Request| {
+            let id = serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .and_then(|body| body.get("id").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            let mut response = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result.clone()
+            }));
+            if let Some(delay) = delay {
+                response = response.set_delay(delay);
+            }
+            response
+        }
+    }
+
     fn context() -> ExecutionContext {
         ExecutionContext {
             protocol: ProtocolVersion(28),
@@ -388,11 +409,13 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
-            })))
+            .respond_with(echo_result(
+                serde_json::json!({
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }),
+                None,
+            ))
             .mount(&server)
             .await;
 
@@ -445,11 +468,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": { "latestLedger": 1000, "transactionData": "AAAA" }
-            })))
+            .respond_with(echo_result(
+                serde_json::json!({ "latestLedger": 1000, "transactionData": "AAAA" }),
+                None,
+            ))
             .mount(&server)
             .await;
 
@@ -495,23 +517,17 @@ mod tests {
         // The first fixture's response is delayed so the second fixture's
         // finishes first, completing out of fixture order.
         Mock::given(wiremock::matchers::body_string_contains(first_envelope))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": { "latestLedger": 1000, "transactionData": "AAAA" }
-                    }))
-                    .set_delay(std::time::Duration::from_millis(500)),
-            )
+            .respond_with(echo_result(
+                serde_json::json!({ "latestLedger": 1000, "transactionData": "AAAA" }),
+                Some(std::time::Duration::from_millis(500)),
+            ))
             .mount(&server)
             .await;
         Mock::given(wiremock::matchers::body_string_contains(second_envelope))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": { "latestLedger": 1000, "transactionData": "AAAA" }
-            })))
+            .respond_with(echo_result(
+                serde_json::json!({ "latestLedger": 1000, "transactionData": "AAAA" }),
+                None,
+            ))
             .mount(&server)
             .await;
 
@@ -547,26 +563,20 @@ mod tests {
         let server = MockServer::start().await;
 
         Mock::given(wiremock::matchers::body_string_contains("getNetwork"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": {
-                            "passphrase": "Test SDF Network ; September 2015",
-                            "protocolVersion": 28
-                        }
-                    }))
-                    .set_delay(std::time::Duration::from_millis(500)),
-            )
+            .respond_with(echo_result(
+                serde_json::json!({
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }),
+                Some(std::time::Duration::from_millis(500)),
+            ))
             .mount(&server)
             .await;
         Mock::given(wiremock::matchers::body_string_contains("getLatestLedger"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": { "id": "AAAA", "protocolVersion": 28, "sequence": 1000 }
-            })))
+            .respond_with(echo_result(
+                serde_json::json!({ "id": "AAAA", "protocolVersion": 28, "sequence": 1000 }),
+                None,
+            ))
             .mount(&server)
             .await;
 
@@ -703,15 +713,13 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
-                    }))
-                    .set_delay(std::time::Duration::from_secs(5)),
-            )
+            .respond_with(echo_result(
+                serde_json::json!({
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }),
+                Some(std::time::Duration::from_secs(5)),
+            ))
             .mount(&server)
             .await;
 
@@ -740,15 +748,13 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
-                    }))
-                    .set_delay(std::time::Duration::from_secs(5)),
-            )
+            .respond_with(echo_result(
+                serde_json::json!({
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }),
+                Some(std::time::Duration::from_secs(5)),
+            ))
             .mount(&server)
             .await;
 
@@ -777,29 +783,22 @@ mod tests {
     async fn rpc_and_soroban_run_concurrently_under_one_budget_and_keep_order() {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::body_string_contains("getNetwork"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "result": { "passphrase": "Test SDF Network ; September 2015", "protocolVersion": 28 }
-                    }))
-                    .set_delay(std::time::Duration::from_millis(400)),
-            )
+            .respond_with(echo_result(
+                serde_json::json!({
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }),
+                Some(std::time::Duration::from_millis(400)),
+            ))
             .mount(&server)
             .await;
         Mock::given(wiremock::matchers::body_string_contains(
             "simulateTransaction",
         ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "result": { "latestLedger": 1000, "transactionData": "AAAA" }
-                }))
-                .set_delay(std::time::Duration::from_millis(400)),
-        )
+        .respond_with(echo_result(
+            serde_json::json!({ "latestLedger": 1000, "transactionData": "AAAA" }),
+            Some(std::time::Duration::from_millis(400)),
+        ))
         .mount(&server)
         .await;
 

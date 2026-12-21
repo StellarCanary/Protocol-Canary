@@ -10,8 +10,11 @@
 //! official `stellar-xdr` crate (via `canary-xdr`), so no XDR parsing is
 //! reimplemented here.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::json;
@@ -545,6 +548,23 @@ pub struct HttpRpcClient {
     /// URL scrubbed (see [`scrub_url`]). Off by default, so existing
     /// callers' stderr output is unchanged.
     verbose: bool,
+    /// Per-request HTTP timeout, retained so rebuilding the underlying
+    /// `reqwest` client preserves it.
+    timeout: Duration,
+    /// Custom default headers applied to every request. Sensitive values
+    /// (including the bearer token set by
+    /// [`HttpRpcClient::with_bearer_token`]) are marked sensitive and are
+    /// never included in verbose logs.
+    headers: HeaderMap,
+    /// Optional HTTP proxy URL, retained so rebuilding the client preserves
+    /// it.
+    proxy: Option<String>,
+    /// Optional PEM-encoded CA certificate, retained so rebuilding the
+    /// client preserves it.
+    ca_certificate: Option<Vec<u8>>,
+    /// Monotonic JSON-RPC request ID counter, shared by clones so every
+    /// request sent through any clone receives a distinct, increasing ID.
+    next_request_id: Arc<AtomicU64>,
 }
 
 impl HttpRpcClient {
@@ -570,15 +590,142 @@ impl HttpRpcClient {
     /// This never panics: if the underlying HTTP client cannot be built
     /// with the default timeout, a default client is used instead.
     pub fn new(endpoint: impl Into<String>) -> Self {
-        HttpRpcClient {
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+        let mut client = HttpRpcClient {
+            http: reqwest::Client::new(),
             endpoint: endpoint.into(),
             retry_policy: RetryPolicy::default(),
             verbose: false,
+            timeout: Duration::from_secs(10),
+            headers: HeaderMap::new(),
+            proxy: None,
+            ca_certificate: None,
+            next_request_id: Arc::new(AtomicU64::new(1)),
+        };
+        client.rebuild_http_client();
+        client
+    }
+
+    /// Rebuilds the underlying `reqwest` client from the stored timeout,
+    /// headers, proxy, and CA certificate configuration.
+    ///
+    /// Every builder method calls this after updating its field, so chaining
+    /// methods in any order preserves all previously configured settings. If
+    /// the new client cannot be built, the previously configured client is
+    /// kept.
+    fn rebuild_http_client(&mut self) {
+        let mut builder = reqwest::Client::builder().timeout(self.timeout);
+        if let Some(proxy) = self
+            .proxy
+            .as_deref()
+            .and_then(|url| reqwest::Proxy::all(url).ok())
+        {
+            builder = builder.proxy(proxy);
         }
+        if let Some(certificate) = self
+            .ca_certificate
+            .as_deref()
+            .and_then(|pem| reqwest::Certificate::from_pem(pem).ok())
+        {
+            builder = builder.add_root_certificate(certificate);
+        }
+        builder = builder.default_headers(self.headers.clone());
+        if let Ok(http) = builder.build() {
+            self.http = http;
+        }
+    }
+
+    /// Returns this client with an `Authorization: Bearer <token>` header
+    /// attached to every request.
+    ///
+    /// The header value is marked sensitive so it is never rendered in
+    /// diagnostics or verbose attempt logs. Calling this again replaces the
+    /// previous bearer token while keeping all other configured headers,
+    /// timeout, and proxy/CA settings.
+    ///
+    /// ```
+    /// use canary_rpc::HttpRpcClient;
+    ///
+    /// let _client = HttpRpcClient::new("https://soroban-testnet.stellar.org")
+    ///     .with_bearer_token("example-token");
+    /// ```
+    pub fn with_bearer_token(mut self, token: impl AsRef<str>) -> Self {
+        let value = format!("Bearer {}", token.as_ref());
+        if let Ok(mut header_value) = HeaderValue::from_bytes(value.as_bytes()) {
+            header_value.set_sensitive(true);
+            self.headers.insert(AUTHORIZATION, header_value);
+            self.rebuild_http_client();
+        }
+        self
+    }
+
+    /// Returns this client with a custom HTTP header attached to every
+    /// request.
+    ///
+    /// Header names and values are validated by the HTTP stack; an invalid
+    /// name or value is ignored so this builder method cannot fail or panic.
+    /// The value is marked sensitive so authentication-style custom headers
+    /// are never included in verbose logs. Repeated calls compose with
+    /// [`Self::with_bearer_token`], [`Self::with_timeout`], and each other in
+    /// any order.
+    ///
+    /// ```
+    /// use canary_rpc::HttpRpcClient;
+    ///
+    /// let _client = HttpRpcClient::new("https://soroban-testnet.stellar.org")
+    ///     .with_header("X-API-Key", "example-key")
+    ///     .with_header("X-Request-Source", "protocol-canary");
+    /// ```
+    pub fn with_header(mut self, name: impl AsRef<str>, value: impl AsRef<str>) -> Self {
+        let Ok(name) = HeaderName::from_bytes(name.as_ref().as_bytes()) else {
+            return self;
+        };
+        let Ok(mut value) = HeaderValue::from_bytes(value.as_ref().as_bytes()) else {
+            return self;
+        };
+        value.set_sensitive(true);
+        self.headers.insert(name, value);
+        self.rebuild_http_client();
+        self
+    }
+
+    /// Returns this client configured to route requests through the HTTP
+    /// proxy at `proxy`.
+    ///
+    /// `proxy` is a proxy URL such as `http://127.0.0.1:8080`; an invalid
+    /// proxy URL is ignored so this builder method cannot fail or panic. The
+    /// setting is stored alongside the timeout, headers, and CA certificate,
+    /// so later builder calls preserve it regardless of order.
+    ///
+    /// ```
+    /// use canary_rpc::HttpRpcClient;
+    ///
+    /// let _client = HttpRpcClient::new("https://soroban-testnet.stellar.org")
+    ///     .with_proxy("http://127.0.0.1:8080");
+    /// ```
+    pub fn with_proxy(mut self, proxy: impl Into<String>) -> Self {
+        self.proxy = Some(proxy.into());
+        self.rebuild_http_client();
+        self
+    }
+
+    /// Returns this client configured to trust the PEM-encoded CA certificate
+    /// `pem` in addition to the platform trust store.
+    ///
+    /// An unparseable certificate is ignored so this builder method cannot
+    /// fail or panic. The setting is stored alongside the timeout, headers,
+    /// and proxy configuration, so later builder calls preserve it regardless
+    /// of order.
+    ///
+    /// ```
+    /// use canary_rpc::HttpRpcClient;
+    ///
+    /// let _client = HttpRpcClient::new("https://soroban-testnet.stellar.org")
+    ///     .with_ca_certificate(b"-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n");
+    /// ```
+    pub fn with_ca_certificate(mut self, pem: impl AsRef<[u8]>) -> Self {
+        self.ca_certificate = Some(pem.as_ref().to_vec());
+        self.rebuild_http_client();
+        self
     }
 
     /// Returns this client with its per-request HTTP timeout replaced by
@@ -606,12 +753,13 @@ impl HttpRpcClient {
     /// execute", not as evidence that the endpoint is incompatible.
     ///
     /// This method does not panic and does not report failure: it rebuilds
-    /// the underlying `reqwest` client, and if that build fails for any
-    /// reason the previously configured client is kept and `timeout` is
-    /// silently ignored — the call then returns a client that still uses
-    /// whatever deadline it already had. Note that rebuilding the client
-    /// also discards the previous connection pool, so prefer one call with
-    /// the final value over repeated calls in a loop.
+    /// the underlying `reqwest` client from the stored timeout, headers,
+    /// proxy, and CA certificate configuration, and if that build fails for
+    /// any reason the previously configured client is kept and the new
+    /// `timeout` is silently ignored — the call then returns a client that
+    /// still uses whatever deadline it already had. Note that rebuilding the
+    /// client also discards the previous connection pool, so prefer one call
+    /// with the final value over repeated calls in a loop.
     ///
     /// ```
     /// use std::time::Duration;
@@ -628,9 +776,8 @@ impl HttpRpcClient {
     ///     });
     /// ```
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        if let Ok(http) = reqwest::Client::builder().timeout(timeout).build() {
-            self.http = http;
-        }
+        self.timeout = timeout;
+        self.rebuild_http_client();
         self
     }
 
@@ -741,9 +888,10 @@ impl HttpRpcClient {
         method: &str,
         params: P,
     ) -> Result<R, RpcError> {
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let body = json!({
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": request_id,
             "method": method,
             "params": params,
         });
@@ -896,8 +1044,9 @@ impl HttpRpcClient {
 /// Validates the JSON-RPC 2.0 response envelope before `try_call` reads
 /// `result` or `error`.
 ///
-/// The client sends every request with `id: 1` (see [`HttpRpcClient::call`]),
-/// so JSON-RPC 2.0 requires the response to carry the same envelope:
+/// The client assigns each request a monotonically increasing ID (see
+/// [`HttpRpcClient::call`]), so JSON-RPC 2.0 requires the response to carry
+/// the same envelope:
 ///
 /// - `jsonrpc` must be present and exactly `"2.0"`;
 /// - `id` must be present and equal to the request's ID, so a response from
@@ -928,8 +1077,9 @@ fn validate_envelope(
 
     if envelope.get("id") != request.get("id") {
         return Err(invalid(format!(
-            "the response ID does not match the request ID ({:?})",
-            request.get("id")
+            "the response ID does not match the request ID (expected {:?}, actual {:?})",
+            request.get("id"),
+            envelope.get("id")
         )));
     }
 
@@ -2216,5 +2366,154 @@ mod tests {
             ),
             "unexpected: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn request_ids_increment_monotonically_across_calls_and_clones() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("request body is JSON");
+                let id = body["id"].clone();
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "passphrase": "Test SDF Network ; September 2015",
+                        "protocolVersion": 28
+                    }
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let client = HttpRpcClient::new(server.uri());
+        let clone = client.clone();
+        client.get_network().await.expect("first call");
+        client.get_network().await.expect("second call");
+        clone.get_network().await.expect("third call via clone");
+
+        let requests = server.received_requests().await.expect("requests");
+        let ids: Vec<u64> = requests
+            .iter()
+            .map(|request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).expect("request body is JSON");
+                body["id"].as_u64().expect("numeric request id")
+            })
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn validate_envelope_reports_expected_and_actual_ids() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "getNetwork",
+            "params": {}
+        });
+        for (response, actual) in [
+            (json!({ "jsonrpc": "2.0", "id": 8, "result": {} }), "8"),
+            (
+                json!({ "jsonrpc": "2.0", "id": null, "result": {} }),
+                "Null",
+            ),
+            (json!({ "jsonrpc": "2.0", "result": {} }), "None"),
+            (
+                json!({ "jsonrpc": "2.0", "id": "7", "result": {} }),
+                "\"7\"",
+            ),
+        ] {
+            let error = validate_envelope(&response, &request, "getNetwork").unwrap_err();
+            match error {
+                RpcError::InvalidResponse { method, reason } => {
+                    assert_eq!(method, "getNetwork");
+                    assert!(reason.contains("expected"), "{reason}");
+                    assert!(reason.contains("actual"), "{reason}");
+                    assert!(reason.contains('7'), "expected id missing from {reason:?}");
+                    assert!(
+                        reason.contains(actual),
+                        "actual id {actual:?} missing from {reason:?}"
+                    );
+                }
+                other => panic!("expected InvalidResponse, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bearer_token_and_custom_headers_compose_with_timeout() {
+        for timeout_first in [false, true] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "passphrase": "Test SDF Network ; September 2015",
+                        "protocolVersion": 28
+                    }
+                })))
+                .mount(&server)
+                .await;
+
+            let base = HttpRpcClient::new(server.uri());
+            let client = if timeout_first {
+                base.with_timeout(Duration::from_secs(5))
+                    .with_bearer_token("secret-token")
+                    .with_header("X-Tenant", "canary")
+            } else {
+                base.with_bearer_token("secret-token")
+                    .with_header("X-Tenant", "canary")
+                    .with_timeout(Duration::from_secs(5))
+            };
+
+            client.get_network().await.expect("ok");
+
+            let requests = server.received_requests().await.expect("requests");
+            assert_eq!(requests.len(), 1);
+            let headers = &requests[0].headers;
+            assert_eq!(
+                headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok()),
+                Some("Bearer secret-token")
+            );
+            assert_eq!(
+                headers
+                    .get("x-tenant")
+                    .and_then(|value| value.to_str().ok()),
+                Some("canary")
+            );
+        }
+    }
+
+    #[test]
+    fn auth_headers_are_marked_sensitive_and_configuration_composes_in_any_order() {
+        let client = HttpRpcClient::new("https://example.invalid")
+            .with_bearer_token("secret-token")
+            .with_header("X-API-Key", "secret-key")
+            .with_proxy("http://127.0.0.1:8080")
+            .with_ca_certificate(b"not a pem certificate")
+            .with_timeout(Duration::from_secs(2));
+
+        assert_eq!(client.timeout, Duration::from_secs(2));
+        assert_eq!(client.proxy.as_deref(), Some("http://127.0.0.1:8080"));
+        assert_eq!(
+            client.ca_certificate.as_deref(),
+            Some(&b"not a pem certificate"[..])
+        );
+        assert!(client
+            .headers
+            .get(AUTHORIZATION)
+            .is_some_and(HeaderValue::is_sensitive));
+        assert!(client
+            .headers
+            .get("x-api-key")
+            .is_some_and(HeaderValue::is_sensitive));
     }
 }

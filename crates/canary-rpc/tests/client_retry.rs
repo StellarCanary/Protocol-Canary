@@ -408,14 +408,11 @@ async fn rate_limited_retries_wait_the_configured_exponential_backoff() {
     );
 }
 
-/// The `Retry-After` header is deliberately not honored: the documented
-/// timing model is the configured exponential backoff and nothing else (see
-/// `HttpRpcClient::with_retry_policy`). The 429 below demands a one-hour
-/// pause via `Retry-After`; if the client ever started honoring it, this
-/// call would take an hour instead of a couple of milliseconds — the
-/// upper bound below fails loudly rather than hanging the suite.
+/// An HTTP 429 `Retry-After` header is honored up to `RetryPolicy::max_delay`.
+/// Here the server asks for 3600s, which is clamped to `max_delay` (100ms)
+/// rather than sleeping an hour or ignoring the header completely.
 #[tokio::test]
-async fn retry_after_header_does_not_extend_the_configured_backoff() {
+async fn retry_after_header_is_honored_and_capped_at_max_delay() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/"))
@@ -438,8 +435,11 @@ async fn retry_after_header_does_not_extend_the_configured_backoff() {
         .mount(&server)
         .await;
 
-    let client = HttpRpcClient::new(server.uri())
-        .with_retry_policy(RetryPolicy::from_retries(1, Duration::from_millis(1)));
+    let client = HttpRpcClient::new(server.uri()).with_retry_policy(RetryPolicy {
+        max_attempts: 2,
+        base_delay: Duration::from_millis(1),
+        max_delay: Duration::from_millis(100),
+    });
 
     let started = Instant::now();
     let info = client.get_network().await.expect("retry succeeds");
@@ -448,10 +448,62 @@ async fn retry_after_header_does_not_extend_the_configured_backoff() {
     assert_eq!(info.protocol_version, 28);
     assert_eq!(request_count(&server).await, 2);
     assert!(
-        elapsed < Duration::from_secs(10),
-        "the Retry-After header must not be waited out; the configured \
-         exponential backoff alone applies (took {elapsed:?})"
+        elapsed >= Duration::from_millis(100) && elapsed < Duration::from_secs(5),
+        "Retry-After should be honored up to max_delay (100ms), took {elapsed:?}"
     );
+}
+
+#[tokio::test]
+async fn invalid_retry_after_header_falls_back_to_exponential_backoff() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "not-a-number"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "passphrase": "Test SDF Network ; September 2015",
+                "protocolVersion": 28
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = HttpRpcClient::new(server.uri())
+        .with_retry_policy(RetryPolicy::from_retries(1, Duration::from_millis(50)));
+
+    let started = Instant::now();
+    let info = client.get_network().await.expect("retry succeeds");
+    let elapsed = started.elapsed();
+
+    assert_eq!(info.protocol_version, 28);
+    assert_eq!(request_count(&server).await, 2);
+    assert!(
+        elapsed >= Duration::from_millis(50),
+        "invalid Retry-After should fall back to base_delay (50ms), took {elapsed:?}"
+    );
+}
+
+#[test]
+fn delay_for_attempt_with_jitter_is_bounded_by_base_plus_quarter_and_max_delay() {
+    let policy = RetryPolicy {
+        max_attempts: 4,
+        base_delay: Duration::from_millis(100),
+        max_delay: Duration::from_millis(250),
+    };
+    for seed in 0..32 {
+        let d1 = policy.delay_for_attempt_with_jitter(1, seed);
+        assert!(d1 >= Duration::from_millis(100) && d1 <= Duration::from_millis(125));
+
+        let d3 = policy.delay_for_attempt_with_jitter(3, seed);
+        assert_eq!(d3, Duration::from_millis(250));
+    }
 }
 
 // ── Request timeouts (issue #501) ──────────────────────────────────────

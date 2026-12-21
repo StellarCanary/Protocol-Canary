@@ -9,8 +9,10 @@ pub mod runner;
 pub mod simulation;
 
 pub use builder::{
-    build_invoke_transaction_envelope, BuilderError, InvocationSpec, OperationBuilder, ScValInput,
-    ValidationError, MAX_ARG_DEPTH,
+    build_create_contract_v2_transaction_envelope, build_invoke_transaction_envelope,
+    build_upload_wasm_transaction_envelope, BuilderError, ContractExecutableInput,
+    ContractIdPreimageInput, CreateContractV2Spec, InvocationSpec, OperationBuilder, ScValInput,
+    UploadWasmSpec, ValidationError, MAX_ARG_DEPTH,
 };
 pub use models::{parse_auth_results, SimulationAuthEntry};
 pub use runner::{

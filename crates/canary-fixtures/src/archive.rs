@@ -185,6 +185,7 @@ pub fn extract_archive_with_limits<R: Read>(
     limits: &ArchiveLimits,
 ) -> Result<ExtractionSummary, ArchiveSafetyError> {
     // Verify destination directory
+    let mut created_dest = false;
     match std::fs::symlink_metadata(dest) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -205,6 +206,7 @@ pub fn extract_archive_with_limits<R: Read>(
                 path: dest.to_path_buf(),
                 source: e,
             })?;
+            created_dest = true;
         }
         Err(e) => {
             return Err(ArchiveSafetyError::Io {
@@ -223,7 +225,9 @@ pub fn extract_archive_with_limits<R: Read>(
     let result = perform_extraction(reader, dest, limits);
     if result.is_err() {
         // Safe failure behavior: leave no partially extracted output behind.
-        if let Ok(entries) = std::fs::read_dir(dest) {
+        if created_dest {
+            let _ = std::fs::remove_dir_all(dest);
+        } else if let Ok(entries) = std::fs::read_dir(dest) {
             for entry in entries.flatten() {
                 if preexisting.contains(&entry.file_name()) {
                     continue;
@@ -257,6 +261,30 @@ fn reject_destination_symlinks(dest: &Path, relative: &str) -> Result<(), Archiv
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(ArchiveSafetyError::Io { path, source: e }),
+        }
+    }
+    Ok(())
+}
+
+fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
+    let mut to_chmod = Vec::new();
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        to_chmod.push(p.to_path_buf());
+        cur = p.parent();
+    }
+    std::fs::create_dir_all(dir).map_err(|e| ArchiveSafetyError::Io {
+        path: dir.to_path_buf(),
+        source: e,
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for created in to_chmod {
+            let _ = std::fs::set_permissions(&created, std::fs::Permissions::from_mode(0o755));
         }
     }
     Ok(())
@@ -342,7 +370,6 @@ fn perform_extraction<R: Read>(
             });
         }
 
-        let is_dir_by_path = path_str.ends_with('/');
         let normalized = path_str.trim_end_matches('/');
         if normalized.is_empty() {
             return Err(ArchiveSafetyError::AbsolutePath {
@@ -381,7 +408,7 @@ fn perform_extraction<R: Read>(
 
         // Validate entry type
         let entry_type = entry.header().entry_type();
-        let is_dir = entry_type.is_dir() || is_dir_by_path;
+        let is_dir = entry_type.is_dir();
         let is_file = entry_type.is_file() || entry_type == EntryType::Continuous;
 
         if !is_dir && !is_file {
@@ -432,17 +459,31 @@ fn perform_extraction<R: Read>(
         reject_destination_symlinks(dest, normalized)?;
 
         if is_dir {
+            let dir_size = entry.header().size().map_err(map_io_error)?;
+            if dir_size != 0 {
+                return Err(ArchiveSafetyError::InvalidPath {
+                    path: path_str,
+                    reason: "directory entry has non-zero size",
+                });
+            }
             let dir_path = dest.join(normalized);
-            if !dir_path.exists() {
-                std::fs::create_dir_all(&dir_path).map_err(|e| ArchiveSafetyError::Io {
-                    path: dir_path.clone(),
-                    source: e,
-                })?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(&dir_path, std::fs::Permissions::from_mode(0o755));
+            match std::fs::symlink_metadata(&dir_path) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(ArchiveSafetyError::DestinationError {
+                        path: dir_path,
+                        reason: "directory entry collides with an existing non-directory file"
+                            .to_string(),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    create_dir_normalized(&dir_path)?;
+                }
+                Err(e) => {
+                    return Err(ArchiveSafetyError::Io {
+                        path: dir_path,
+                        source: e,
+                    });
                 }
             }
             extracted_files.push(path_str.to_string());
@@ -458,14 +499,18 @@ fn perform_extraction<R: Read>(
                 limit: limits.max_file_bytes,
             });
         }
+        let projected_total = total_uncompressed_bytes.saturating_add(header_size);
+        if projected_total > limits.max_total_bytes {
+            return Err(ArchiveSafetyError::TotalSizeLimitExceeded {
+                bytes: projected_total,
+                limit: limits.max_total_bytes,
+            });
+        }
 
         let file_path = dest.join(normalized);
         if let Some(parent) = file_path.parent() {
             if !parent.exists() {
-                std::fs::create_dir_all(parent).map_err(|e| ArchiveSafetyError::Io {
-                    path: parent.to_path_buf(),
-                    source: e,
-                })?;
+                create_dir_normalized(parent)?;
             }
         }
 

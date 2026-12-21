@@ -28,8 +28,9 @@ use canary_xdr::{
 };
 use stellar_xdr::{
     AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
-    ConfigSettingEntry, DataEntry, Hash, LedgerKey, LiquidityPoolEntry, MuxedAccount,
-    MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TrustLineEntry, TtlEntry, Uint256,
+    ConfigSettingEntry, DataEntry, DiagnosticEvent, Hash, LedgerKey, LiquidityPoolEntry,
+    MuxedAccount, MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TransactionMeta,
+    TransactionMetaV4, TrustLineEntry, TtlEntry, Uint256, WriteXdr,
 };
 
 fn assert_generic_roundtrip(type_name: XdrTypeName, value: &DecodedValue) {
@@ -437,6 +438,75 @@ fn fixture_runner_roundtrip_and_decode_json_equals_for_the_new_types() {
             result.status,
             Status::Pass,
             "{type_name} decode-json-equals: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn transaction_result_meta_soroban_meta_and_diagnostic_event_roundtrip_and_reject_invalid() {
+    assert_eq!(
+        "TransactionResult".parse::<XdrTypeName>().unwrap(),
+        XdrTypeName::TransactionResult
+    );
+    assert_eq!(
+        "TransactionMeta".parse::<XdrTypeName>().unwrap(),
+        XdrTypeName::TransactionMeta
+    );
+    assert_eq!(
+        "SorobanTransactionMeta".parse::<XdrTypeName>().unwrap(),
+        XdrTypeName::SorobanTransactionMeta
+    );
+    assert_eq!(
+        "DiagnosticEvent".parse::<XdrTypeName>().unwrap(),
+        XdrTypeName::DiagnosticEvent
+    );
+
+    let cases = [
+        (
+            XdrTypeName::TransactionResult,
+            DecodedValue::TransactionResult(Box::default()),
+        ),
+        (
+            XdrTypeName::TransactionMeta,
+            DecodedValue::TransactionMeta(Box::new(TransactionMeta::V4(
+                TransactionMetaV4::default(),
+            ))),
+        ),
+        (
+            XdrTypeName::SorobanTransactionMeta,
+            DecodedValue::SorobanTransactionMeta(Box::default()),
+        ),
+        (
+            XdrTypeName::DiagnosticEvent,
+            DecodedValue::DiagnosticEvent(DiagnosticEvent::default()),
+        ),
+    ];
+
+    for (type_name, value) in &cases {
+        assert_generic_roundtrip(*type_name, value);
+
+        let raw_bytes = match value {
+            DecodedValue::TransactionResult(v) => v.to_xdr(stellar_xdr::Limits::none()).unwrap(),
+            DecodedValue::TransactionMeta(v) => v.to_xdr(stellar_xdr::Limits::none()).unwrap(),
+            DecodedValue::SorobanTransactionMeta(v) => {
+                v.to_xdr(stellar_xdr::Limits::none()).unwrap()
+            }
+            DecodedValue::DiagnosticEvent(v) => v.to_xdr(stellar_xdr::Limits::none()).unwrap(),
+            _ => unreachable!(),
+        };
+
+        let truncated = STANDARD.encode(&raw_bytes[..raw_bytes.len() / 2]);
+        assert!(
+            decode(*type_name, &truncated).is_err(),
+            "{type_name} must reject truncated XDR"
+        );
+
+        let mut with_trailing = raw_bytes;
+        with_trailing.extend_from_slice(&[0x01, 0x02]);
+        let trailing_b64 = STANDARD.encode(&with_trailing);
+        assert!(
+            decode(*type_name, &trailing_b64).is_err(),
+            "{type_name} must reject trailing bytes"
         );
     }
 }

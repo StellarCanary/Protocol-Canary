@@ -27,9 +27,9 @@ Stated plainly, not hidden:
   simulation checks.** Every Soroban check builds and simulates an
   unsigned transaction; nothing in a normal `check` run mutates the
   target network.
-- **The current release does not publish prebuilt binaries.** Every
-  documented install path builds from source via `cargo install`. See
-  [Releases](./releases.md).
+- **Prebuilt binaries are published for four release targets.** See
+  [Releases](./releases.md) for the supported targets and source-install
+  fallback via `cargo install`.
 - **`--live-cache-ttl` replays recorded network answers.** It is off by
   default. When set, a cached RPC or Soroban result is served for up to that
   many seconds and marked `"source": "cache"`; it says nothing about what the
@@ -41,8 +41,8 @@ Stated plainly, not hidden:
   mainnet requires explicit `--network mainnet --rpc-url <endpoint>`
   configuration.
 - **Protocol 28 is the only released, live-verified fixture pack.**
-  Protocol 30 has offline/local conformance for CAP-84, CAP-87, and CAP-88
-  only, with no live RPC or Soroban simulation claim; see
-  [Protocol 30](./protocol-30.md). There is no Protocol 29 (or earlier,
+  Protocol 30 has offline/local XDR and CAP-84/CAP-87/CAP-88 conformance
+  coverage (tested in CI), with no live RPC or Soroban simulation claim yet;
+  see [Protocol 30](./protocol-30.md). There is no Protocol 29 (or earlier,
   beyond an unpopulated `protocol-27/` placeholder pack) support in any
   released version.

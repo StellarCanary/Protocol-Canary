@@ -548,9 +548,9 @@ pub struct SimulationResponse {
 
 /// One entry of a `simulateTransaction` response's `results` array.
 ///
-/// Only the `auth` array is modeled. The sibling `xdr` field and any
-/// future addition are ignored rather than rejected, per the rule that
-/// an unrelated new optional field must not break a check.
+/// Models `auth` and `xdr`; any future addition is ignored rather than
+/// rejected, per the rule that an unrelated new optional field must not
+/// break a check.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulationResult {
@@ -560,6 +560,10 @@ pub struct SimulationResult {
     /// assertable downstream (CA-01 section 4.1).
     #[serde(default)]
     pub auth: Vec<serde_json::Value>,
+    /// Base64-encoded `ScVal` XDR return value for this invocation, when
+    /// returned by the endpoint.
+    #[serde(default)]
+    pub xdr: Option<String>,
 }
 
 impl SimulationResponse {

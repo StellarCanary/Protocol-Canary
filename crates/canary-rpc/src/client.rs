@@ -535,6 +535,43 @@ impl RetryPolicy {
         let factor = 1u32.checked_shl(exponent).unwrap_or(u32::MAX);
         self.base_delay.saturating_mul(factor).min(self.max_delay)
     }
+
+    /// Computes [`Self::delay_for_attempt`] plus bounded additive jitter in
+    /// `[0, base / 4]` derived deterministically from `seed`, clamped to
+    /// [`RetryPolicy::max_delay`].
+    pub fn delay_for_attempt_with_jitter(&self, attempt: u32, seed: u64) -> Duration {
+        let base = self.delay_for_attempt(attempt);
+        let max_jitter_nanos = (base / 4).as_nanos() as u64;
+        if max_jitter_nanos == 0 {
+            return base;
+        }
+        // SplitMix64 mixing so sequential seeds spread evenly across the range.
+        let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        let jitter = Duration::from_nanos(z % (max_jitter_nanos + 1));
+        base.saturating_add(jitter).min(self.max_delay)
+    }
+}
+
+fn next_jitter_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+fn parse_retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs = raw.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs))
 }
 
 /// A [`RpcClient`] backed by a real HTTP endpoint.
@@ -915,22 +952,30 @@ impl HttpRpcClient {
             }
             match outcome {
                 Ok(value) => return Ok(value),
-                Err(err) if is_retryable(&err) && attempt < self.retry_policy.max_attempts => {
-                    tokio::time::sleep(self.retry_policy.delay_for_attempt(attempt)).await;
+                Err((err, retry_after))
+                    if is_retryable(&err) && attempt < self.retry_policy.max_attempts =>
+                {
+                    let delay = match retry_after {
+                        Some(requested) => requested.min(self.retry_policy.max_delay),
+                        None => self
+                            .retry_policy
+                            .delay_for_attempt_with_jitter(attempt, next_jitter_seed()),
+                    };
+                    tokio::time::sleep(delay).await;
                 }
-                Err(RpcError::Timeout { method, .. }) => {
+                Err((RpcError::Timeout { method, .. }, _)) => {
                     return Err(RpcError::Timeout {
                         method,
                         attempts: attempt,
                     });
                 }
-                Err(RpcError::RateLimited { method, .. }) => {
+                Err((RpcError::RateLimited { method, .. }, _)) => {
                     return Err(RpcError::RateLimited {
                         method,
                         attempts: attempt,
                     });
                 }
-                Err(err) => return Err(err),
+                Err((err, _)) => return Err(err),
             }
         }
     }
@@ -964,43 +1009,59 @@ impl HttpRpcClient {
         &self,
         method: &str,
         body: &serde_json::Value,
-    ) -> Result<R, RpcError> {
+    ) -> Result<R, (RpcError, Option<Duration>)> {
         let response = self
             .http
             .post(&self.endpoint)
             .json(body)
             .send()
             .await
-            .map_err(|e| classify_reqwest_error(method, &e))?;
+            .map_err(|e| (classify_reqwest_error(method, &e), None))?;
 
         if response.status().as_u16() == 429 {
-            return Err(RpcError::RateLimited {
-                method: method.to_string(),
-                attempts: 0,
-            });
+            let retry_after = parse_retry_after_seconds(response.headers());
+            return Err((
+                RpcError::RateLimited {
+                    method: method.to_string(),
+                    attempts: 0,
+                },
+                retry_after,
+            ));
         }
         if response.status().is_server_error() {
-            return Err(RpcError::Transport {
-                method: method.to_string(),
-                message: format!("server returned status {}", response.status()),
-            });
+            return Err((
+                RpcError::Transport {
+                    method: method.to_string(),
+                    message: format!("server returned status {}", response.status()),
+                },
+                None,
+            ));
         }
         if !response.status().is_success() {
-            return Err(RpcError::InvalidResponse {
-                method: method.to_string(),
-                reason: format!("endpoint returned HTTP status {}", response.status()),
-            });
+            return Err((
+                RpcError::InvalidResponse {
+                    method: method.to_string(),
+                    reason: format!("endpoint returned HTTP status {}", response.status()),
+                },
+                None,
+            ));
         }
 
-        let text = read_body_capped(response, method).await?;
+        let text = read_body_capped(response, method)
+            .await
+            .map_err(|e| (e, None))?;
 
-        let envelope: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| RpcError::InvalidJson {
-                method: method.to_string(),
-                message: e.to_string(),
-            })?;
+        let envelope: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+            (
+                RpcError::InvalidJson {
+                    method: method.to_string(),
+                    message: e.to_string(),
+                },
+                None,
+            )
+        })?;
 
-        validate_envelope(&envelope, body, method)?;
+        validate_envelope(&envelope, body, method).map_err(|e| (e, None))?;
 
         if let Some(error) = envelope.get("error") {
             let code = error
@@ -1016,27 +1077,41 @@ impl HttpRpcClient {
             // but does not implement this method, so it is classified as a
             // missing capability rather than a generic JSON-RPC rejection.
             if code == JSON_RPC_METHOD_NOT_FOUND {
-                return Err(RpcError::MethodNotAvailable {
-                    method: method.to_string(),
-                });
+                return Err((
+                    RpcError::MethodNotAvailable {
+                        method: method.to_string(),
+                    },
+                    None,
+                ));
             }
-            return Err(RpcError::JsonRpcError {
-                method: method.to_string(),
-                code,
-                message,
-            });
+            return Err((
+                RpcError::JsonRpcError {
+                    method: method.to_string(),
+                    code,
+                    message,
+                },
+                None,
+            ));
         }
 
-        let result = envelope
-            .get("result")
-            .ok_or_else(|| RpcError::InvalidResponse {
-                method: method.to_string(),
-                reason: "response has neither \"result\" nor \"error\"".to_string(),
-            })?;
+        let result = envelope.get("result").ok_or_else(|| {
+            (
+                RpcError::InvalidResponse {
+                    method: method.to_string(),
+                    reason: "response has neither \"result\" nor \"error\"".to_string(),
+                },
+                None,
+            )
+        })?;
 
-        serde_json::from_value(result.clone()).map_err(|e| RpcError::InvalidResponse {
-            method: method.to_string(),
-            reason: e.to_string(),
+        serde_json::from_value(result.clone()).map_err(|e| {
+            (
+                RpcError::InvalidResponse {
+                    method: method.to_string(),
+                    reason: e.to_string(),
+                },
+                None,
+            )
         })
     }
 }

@@ -451,3 +451,103 @@ async fn an_unusable_response_with_auth_expectations_is_an_engine_error() {
     assert_eq!(result.summary, "failed to call simulateTransaction");
     assert!(result.details.is_some());
 }
+
+#[tokio::test]
+async fn return_val_and_max_min_resource_fee_pass_when_matching() {
+    use stellar_xdr::{Limits, ScVal, WriteXdr};
+
+    let expected_xdr = ScVal::U32(42).to_xdr_base64(Limits::none()).unwrap();
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "minResourceFee": "250",
+            "results": [{ "auth": [], "xdr": expected_xdr }]
+        }
+    }))
+    .await;
+
+    let fixture = fixture(
+        "p28-sim-return-pass",
+        "kind = \"simulation-success\"\nmax_min_resource_fee = 250\n\n[expect.return_val]\nkind = \"u32\"\nvalue = 42\n",
+    );
+
+    let result = run(&server, &fixture).await;
+    assert_eq!(result.status, Status::Pass);
+}
+
+#[tokio::test]
+async fn return_val_mismatch_fails_with_expected_and_observed_scval() {
+    use stellar_xdr::{Limits, ScVal, WriteXdr};
+
+    let observed_xdr = ScVal::U32(99).to_xdr_base64(Limits::none()).unwrap();
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "results": [{ "auth": [], "xdr": observed_xdr }]
+        }
+    }))
+    .await;
+
+    let fixture = fixture(
+        "p28-sim-return-mismatch",
+        "kind = \"simulation-success\"\n\n[expect.return_val]\nkind = \"u32\"\nvalue = 42\n",
+    );
+
+    let result = run(&server, &fixture).await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.as_deref().unwrap_or("");
+    assert!(details.contains("U32(42)"), "{details}");
+    assert!(details.contains("U32(99)"), "{details}");
+}
+
+#[tokio::test]
+async fn missing_results_xdr_when_return_val_is_asserted_fails_gracefully() {
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "results": []
+        }
+    }))
+    .await;
+
+    let fixture = fixture(
+        "p28-sim-return-missing",
+        "kind = \"simulation-success\"\n\n[expect.return_val]\nkind = \"u32\"\nvalue = 42\n",
+    );
+
+    let result = run(&server, &fixture).await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.as_deref().unwrap_or("");
+    assert!(details.contains("no results[0].xdr"), "{details}");
+}
+
+#[tokio::test]
+async fn exceeding_max_min_resource_fee_fails_with_diagnostic() {
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "minResourceFee": "500",
+            "results": []
+        }
+    }))
+    .await;
+
+    let fixture = fixture(
+        "p28-sim-fee-exceeded",
+        "kind = \"simulation-success\"\nmax_min_resource_fee = 300\n",
+    );
+
+    let result = run(&server, &fixture).await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.as_deref().unwrap_or("");
+    assert!(details.contains("300"), "{details}");
+    assert!(details.contains("500"), "{details}");
+}

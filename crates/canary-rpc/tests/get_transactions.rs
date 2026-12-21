@@ -121,7 +121,7 @@ async fn get_transactions_rejects_missing_required_fields_and_maps_json_rpc_erro
         .and(path("/"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "jsonrpc": "2.0",
-            "id": 1,
+            "id": 2,
             "error": { "code": -32601, "message": "Method not found" }
         })))
         .mount(&server)

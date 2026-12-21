@@ -173,19 +173,31 @@ async fn get_health_rejects_missing_status_field() {
     }
 }
 
+fn echo_result(
+    result: serde_json::Value,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    move |request: &wiremock::Request| {
+        let id = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("id").cloned())
+            .unwrap_or(serde_json::Value::Null);
+        ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result.clone()
+        }))
+    }
+}
+
 #[tokio::test]
 async fn runner_executes_get_health_fixture_pass_and_fail() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "status": "healthy",
-                "latestLedger": 500,
-                "ledgerRetentionWindow": 120960
-            }
+        .respond_with(echo_result(json!({
+            "status": "healthy",
+            "latestLedger": 500,
+            "ledgerRetentionWindow": 120960
         })))
         .mount(&server)
         .await;
@@ -235,17 +247,13 @@ async fn get_health_preserves_a_degraded_status_and_its_sync_lag_details() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "status": "degraded",
-                "latestLedger": 1_200_000,
-                "oldestLedger": 1_079_041,
-                "ledgerRetentionWindow": 120_960,
-                "latestLedgerCloseTime": "1728400000",
-                "oldestLedgerCloseTime": "1727795200"
-            }
+        .respond_with(echo_result(json!({
+            "status": "degraded",
+            "latestLedger": 1_200_000,
+            "oldestLedger": 1_079_041,
+            "ledgerRetentionWindow": 120_960,
+            "latestLedgerCloseTime": "1728400000",
+            "oldestLedgerCloseTime": "1727795200"
         })))
         .mount(&server)
         .await;

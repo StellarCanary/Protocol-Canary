@@ -873,6 +873,238 @@ fn cap87_ml_dsa_byte_arguments_encode_and_roundtrip_as_xdr() {
 }
 
 #[test]
+fn symbol_arguments_enforce_the_32_byte_limit_at_the_top_level() {
+    let at_limit = "a".repeat(32);
+    let values = encode(vec![ScValInput::Symbol(at_limit.clone())]);
+    let ScVal::Symbol(symbol) = &values[0] else {
+        panic!("expected a symbol");
+    };
+    assert_eq!(symbol.to_string(), at_limit);
+
+    let over_limit = "a".repeat(33);
+    let error = build_err(vec![ScValInput::Symbol(over_limit)]);
+    assert!(
+        matches!(error, BuilderError::InvalidArgument(_)),
+        "a 33-byte symbol must be InvalidArgument, got {error:?}"
+    );
+}
+
+#[test]
+fn symbol_arguments_enforce_the_32_byte_limit_inside_vec_and_map() {
+    let at_limit = "b".repeat(32);
+    let values = encode(vec![
+        ScValInput::Vec(vec![ScValInput::Symbol(at_limit.clone())]),
+        ScValInput::Map(vec![(
+            ScValInput::Symbol(at_limit.clone()),
+            ScValInput::Symbol(at_limit.clone()),
+        )]),
+    ]);
+
+    let ScVal::Vec(Some(ScVec(items))) = &values[0] else {
+        panic!("expected a vec");
+    };
+    let ScVal::Symbol(symbol) = &items[0] else {
+        panic!("expected a symbol inside the vec");
+    };
+    assert_eq!(symbol.to_string(), at_limit);
+
+    let ScVal::Map(Some(ScMap(entries))) = &values[1] else {
+        panic!("expected a map");
+    };
+    let (ScVal::Symbol(key), ScVal::Symbol(value)) = (&entries[0].key, &entries[0].val) else {
+        panic!("expected symbol key and value in the map");
+    };
+    assert_eq!(key.to_string(), at_limit);
+    assert_eq!(value.to_string(), at_limit);
+
+    let over_limit = "b".repeat(33);
+    for error in [
+        build_err(vec![ScValInput::Vec(vec![ScValInput::Symbol(
+            over_limit.clone(),
+        )])]),
+        build_err(vec![ScValInput::Map(vec![(
+            ScValInput::Symbol(over_limit.clone()),
+            ScValInput::U32(1),
+        )])]),
+        build_err(vec![ScValInput::Map(vec![(
+            ScValInput::U32(1),
+            ScValInput::Symbol(over_limit.clone()),
+        )])]),
+    ] {
+        assert!(
+            matches!(error, BuilderError::InvalidArgument(_)),
+            "a 33-byte nested symbol must be InvalidArgument, got {error:?}"
+        );
+    }
+}
+
+#[test]
+fn symbol_limit_counts_utf8_bytes_not_characters() {
+    let at_limit = "\u{e9}".repeat(16);
+    assert_eq!(at_limit.len(), 32);
+    let values = encode(vec![ScValInput::Symbol(at_limit.clone())]);
+    let ScVal::Symbol(symbol) = &values[0] else {
+        panic!("expected a symbol");
+    };
+    assert_eq!(symbol.as_slice(), at_limit.as_bytes());
+    assert_eq!(symbol.to_utf8_string().unwrap(), at_limit);
+
+    let over_limit = "\u{e9}".repeat(17);
+    assert_eq!(over_limit.len(), 34);
+    let error = build_err(vec![ScValInput::Symbol(over_limit)]);
+    assert!(
+        matches!(error, BuilderError::InvalidArgument(_)),
+        "a 34-byte symbol must be InvalidArgument, got {error:?}"
+    );
+}
+
+#[test]
+fn rejects_odd_length_hex_bytes() {
+    for bad in ["0x0", "0xabc", "0Xabcde"] {
+        let error = build_err(vec![ScValInput::Bytes(bad.to_string())]);
+        match error {
+            BuilderError::ArgumentConversionError { kind, ref reason } => {
+                assert_eq!(kind, "bytes");
+                assert!(
+                    reason.contains("odd") || reason.contains("hex"),
+                    "{bad:?}: {reason}"
+                );
+            }
+            other => panic!("{bad:?}: expected ArgumentConversionError, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rejects_malformed_hex_and_non_canonical_base64_bytes() {
+    for bad in [
+        "0x0g",
+        "0xgg",
+        "0Xz1",
+        "3q2+7x==",
+        "Zh==",
+        "3q2+7w",
+        "3q2+7w=",
+        "3q2+7w===",
+        "A===",
+        "====",
+        "3q2-7w==",
+        "3q2+7w==x",
+        "a b c d",
+    ] {
+        let error = build_err(vec![ScValInput::Bytes(bad.to_string())]);
+        assert!(
+            matches!(
+                error,
+                BuilderError::ArgumentConversionError { kind: "bytes", .. }
+            ),
+            "{bad:?}: expected bytes conversion error, got {error:?}"
+        );
+    }
+}
+
+#[test]
+fn handles_256_bit_empty_sign_only_and_zero_sign_literals() {
+    for bad in ["", "-", "+", "0x", "0X", "-0x", "0x-1", "--1", "0xgg"] {
+        for error in [
+            build_err(vec![ScValInput::I256(bad.to_string())]),
+            build_err(vec![ScValInput::U256(bad.to_string())]),
+        ] {
+            assert!(
+                matches!(error, BuilderError::InvalidArgument(_)),
+                "{bad:?}: expected InvalidArgument, got {error:?}"
+            );
+        }
+    }
+
+    for bad in ["-0", "-1", "-0x1"] {
+        let error = build_err(vec![ScValInput::U256(bad.to_string())]);
+        match error {
+            BuilderError::InvalidArgument(ref message) => {
+                assert!(
+                    message.contains("must not be negative"),
+                    "{bad:?}: {message}"
+                );
+            }
+            other => panic!("{bad:?}: expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    let values = encode(vec![
+        ScValInput::I256("-0".to_string()),
+        ScValInput::I256("-0x0".to_string()),
+    ]);
+    assert_eq!(
+        values,
+        vec![
+            ScVal::I256(Int256Parts {
+                hi_hi: 0,
+                hi_lo: 0,
+                lo_hi: 0,
+                lo_lo: 0,
+            }),
+            ScVal::I256(Int256Parts {
+                hi_hi: 0,
+                hi_lo: 0,
+                lo_hi: 0,
+                lo_lo: 0,
+            }),
+        ]
+    );
+}
+
+#[test]
+fn rejects_256_bit_values_one_past_the_signed_and_unsigned_bounds() {
+    let i256_max = "57896044618658097711785492504343953926634992332820282019728792003956564819967";
+    let i256_max_plus_one =
+        "57896044618658097711785492504343953926634992332820282019728792003956564819968";
+    let i256_min = "-57896044618658097711785492504343953926634992332820282019728792003956564819968";
+    let i256_min_minus_one =
+        "-57896044618658097711785492504343953926634992332820282019728792003956564819969";
+    let u256_max = "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+    let u256_max_plus_one =
+        "115792089237316195423570985008687907853269984665640564039457584007913129639936";
+
+    let endpoints = encode(vec![
+        ScValInput::I256(i256_max.to_string()),
+        ScValInput::I256(i256_min.to_string()),
+        ScValInput::U256(u256_max.to_string()),
+    ]);
+    assert!(matches!(endpoints[0], ScVal::I256(_)));
+    assert!(matches!(endpoints[1], ScVal::I256(_)));
+    assert!(matches!(endpoints[2], ScVal::U256(_)));
+
+    for literal in [i256_max_plus_one, i256_min_minus_one] {
+        let error = build_err(vec![ScValInput::I256(literal.to_string())]);
+        assert!(
+            matches!(error, BuilderError::IntegerOverflowError { bits: 256, .. }),
+            "{literal}: expected 256-bit overflow, got {error:?}"
+        );
+    }
+    let error = build_err(vec![ScValInput::I256(format!("0x8{}", "0".repeat(63)))]);
+    assert!(
+        matches!(error, BuilderError::IntegerOverflowError { bits: 256, .. }),
+        "2^255 as I256 must overflow, got {error:?}"
+    );
+    let error = build_err(vec![ScValInput::I256(format!("-0x8{}1", "0".repeat(62)))]);
+    assert!(
+        matches!(error, BuilderError::IntegerOverflowError { bits: 256, .. }),
+        "I256::MIN - 1 in hex must overflow, got {error:?}"
+    );
+
+    let error = build_err(vec![ScValInput::U256(u256_max_plus_one.to_string())]);
+    assert!(
+        matches!(error, BuilderError::IntegerOverflowError { bits: 256, .. }),
+        "U256::MAX + 1 must overflow, got {error:?}"
+    );
+    let error = build_err(vec![ScValInput::U256(format!("0x1{}", "0".repeat(64)))]);
+    assert!(
+        matches!(error, BuilderError::IntegerOverflowError { bits: 256, .. }),
+        "2^256 as U256 must overflow, got {error:?}"
+    );
+}
+
+#[test]
 fn builds_upload_contract_wasm_envelope_and_roundtrips() {
     let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     let spec = UploadWasmSpec {

@@ -391,6 +391,110 @@ pub struct Transaction {
     pub status: String,
 }
 
+/// Status values returned by Stellar RPC's `sendTransaction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SendTransactionStatus {
+    /// The transaction was accepted into the node's queue and is pending.
+    Pending,
+    /// The transaction hash was already submitted.
+    Duplicate,
+    /// The node is busy and the transaction should be retried later.
+    TryAgainLater,
+    /// The transaction was rejected before submission.
+    Error,
+}
+
+/// The result of `sendTransaction`.
+///
+/// XDR fields remain base64 strings for decoding by `canary-xdr`, matching
+/// the other transaction models in this crate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendTransactionResponse {
+    /// Transaction status reported by the endpoint.
+    pub status: SendTransactionStatus,
+    /// Hex-encoded transaction hash.
+    pub hash: String,
+    /// Latest ledger sequence known to the endpoint at submission time.
+    pub latest_ledger: u32,
+    /// Close time for `latest_ledger`, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_ledger_close_time: Option<String>,
+    /// Base64-encoded transaction result XDR when submission failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_result_xdr: Option<String>,
+    /// Base64-encoded diagnostic event XDR entries, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_events_xdr: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod send_transaction_tests {
+    use super::{SendTransactionResponse, SendTransactionStatus};
+
+    #[test]
+    fn send_transaction_status_deserializes_each_variant() {
+        for (status, expected) in [
+            ("PENDING", SendTransactionStatus::Pending),
+            ("DUPLICATE", SendTransactionStatus::Duplicate),
+            ("TRY_AGAIN_LATER", SendTransactionStatus::TryAgainLater),
+            ("ERROR", SendTransactionStatus::Error),
+        ] {
+            let decoded: SendTransactionStatus = serde_json::from_value(serde_json::json!(status))
+                .expect("known sendTransaction status");
+            assert_eq!(decoded, expected);
+        }
+    }
+
+    #[test]
+    fn send_transaction_response_round_trips_all_fields() {
+        let response = SendTransactionResponse {
+            status: SendTransactionStatus::Error,
+            hash: "a".repeat(64),
+            latest_ledger: 4519945,
+            latest_ledger_close_time: Some("1700000000".to_string()),
+            error_result_xdr: Some("AAAA".to_string()),
+            diagnostic_events_xdr: Some(vec!["BBBB".to_string(), "CCCC".to_string()]),
+        };
+        let value = serde_json::to_value(&response).expect("serializes");
+        assert_eq!(value["status"], "ERROR");
+        assert_eq!(value["hash"], "a".repeat(64));
+        assert_eq!(value["latestLedger"], 4519945);
+        assert_eq!(value["latestLedgerCloseTime"], "1700000000");
+        assert_eq!(value["errorResultXdr"], "AAAA");
+        assert_eq!(
+            value["diagnosticEventsXdr"],
+            serde_json::json!(["BBBB", "CCCC"])
+        );
+
+        let round_tripped: SendTransactionResponse =
+            serde_json::from_value(value).expect("round-trips");
+        assert_eq!(round_tripped, response);
+    }
+
+    #[test]
+    fn send_transaction_response_omits_absent_optional_fields() {
+        let response = SendTransactionResponse {
+            status: SendTransactionStatus::Pending,
+            hash: "b".repeat(64),
+            latest_ledger: 100,
+            latest_ledger_close_time: None,
+            error_result_xdr: None,
+            diagnostic_events_xdr: None,
+        };
+        let value = serde_json::to_value(&response).expect("serializes");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "status": "PENDING",
+                "hash": "b".repeat(64),
+                "latestLedger": 100
+            })
+        );
+    }
+}
+
 #[cfg(test)]
 mod transaction_tests {
     use super::{GetTransactionResponse, TransactionStatus};

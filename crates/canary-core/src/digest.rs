@@ -13,11 +13,13 @@ pub fn sha256_hex(parts: &[&[u8]]) -> String {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part);
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        hex.push(HEX[usize::from(byte >> 4)] as char);
+        hex.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    hex
 }
 
 #[cfg(test)]
@@ -129,6 +131,15 @@ mod tests {
                 "not lowercase hex: {digest}"
             );
         }
+    }
+
+    #[test]
+    fn binary_input_preserves_hex_padding_and_case() {
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        assert_eq!(
+            sha256_hex(&[&bytes]),
+            "2ce450936eca0b05de84dd2f2f7c4b5a539eb231c1a0024d86b5663bb9e0633a"
+        );
     }
 
     #[test]

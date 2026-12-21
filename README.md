@@ -39,7 +39,7 @@ endpoint, before the network moves.
 
 ## Quick start
 
-Download a prebuilt archive for Linux x86_64, macOS x86_64, macOS arm64, or
+Download a prebuilt archive for Linux x86_64, macOS x86_64, macOS, arm64, or
 Windows x86_64 from the [Releases](https://github.com/StellarCanary/Protocol-Canary/releases)
 page. Every asset has a `.sha256` sidecar and each release publishes a
 `SHA256SUMS` manifest: verify with `sha256sum -c SHA256SUMS` (or

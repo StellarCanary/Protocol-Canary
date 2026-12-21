@@ -712,3 +712,44 @@ fn default_xdr_runner_surfaces_exact_byte_offsets_on_malformed_xdr() {
         "expected exact byte offset {expected_offset} in details: {details}"
     );
 }
+
+#[test]
+fn rejects_excessively_nested_scval_with_depth_limit() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use stellar_xdr::{Limits, ScVal, ScVec, VecM, WriteXdr};
+
+    let mut current = ScVal::Void;
+    for _ in 0..80 {
+        let vec = VecM::try_from(vec![current]).unwrap();
+        current = ScVal::Vec(Some(ScVec(vec)));
+    }
+    let bytes = current.to_xdr(Limits::none()).unwrap();
+    let b64 = STANDARD.encode(bytes);
+
+    let err = canary_xdr::decode(canary_xdr::XdrTypeName::ScVal, &b64)
+        .expect_err("deeply nested ScVal must fail bounded XDR decode");
+    assert!(
+        matches!(err, stellar_xdr::Error::DepthLimitExceeded),
+        "expected DepthLimitExceeded, got {err:?}"
+    );
+}
+
+#[test]
+fn rejects_oversized_xdr_payload_with_length_limit() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use stellar_xdr::{Limits, ScBytes, ScVal, WriteXdr};
+
+    let oversized = vec![0u8; 1024 * 1024 + 64];
+    let val = ScVal::Bytes(ScBytes(oversized.try_into().unwrap()));
+    let bytes = val.to_xdr(Limits::none()).unwrap();
+    let b64 = STANDARD.encode(bytes);
+
+    let err = canary_xdr::decode(canary_xdr::XdrTypeName::ScVal, &b64)
+        .expect_err("oversized ScVal must fail bounded XDR decode");
+    assert!(
+        matches!(err, stellar_xdr::Error::LengthLimitExceeded),
+        "expected LengthLimitExceeded, got {err:?}"
+    );
+}

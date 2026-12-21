@@ -16,6 +16,22 @@ use stellar_xdr::{
     TtlEntry,
 };
 
+/// Maximum decoded XDR payload size in bytes (1 MiB, aligned with
+/// `canary-fixtures::MAX_FILE_BYTES`).
+pub const MAX_XDR_BYTES: usize = 1024 * 1024;
+
+/// Maximum XDR recursion depth to prevent stack overflow on hostile nested
+/// payloads.
+pub const MAX_XDR_DEPTH: u32 = 64;
+
+/// Bounded XDR decode/encode limits used across `canary-xdr`.
+pub(crate) fn xdr_limits() -> Limits {
+    Limits {
+        depth: MAX_XDR_DEPTH,
+        len: MAX_XDR_BYTES,
+    }
+}
+
 /// A type name a fixture can name in its `type` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XdrTypeName {
@@ -309,7 +325,7 @@ fn read_xdr_from_base64<T: ReadXdr>(
         .map_err(XdrDecodeError::InvalidBase64)?;
 
     let mut cursor = std::io::Cursor::new(bytes.as_slice());
-    let mut limited = stellar_xdr::Limited::new(&mut cursor, Limits::none());
+    let mut limited = stellar_xdr::Limited::new(&mut cursor, xdr_limits());
     let value = T::read_xdr(&mut limited).map_err(|error| XdrDecodeError::InvalidXdr {
         type_name,
         offset: limited.inner.position(),
@@ -515,73 +531,74 @@ pub fn decode_signer_key(base64_text: &str) -> Result<SignerKey, XdrDecodeError>
 /// fixture expects success) or confirmation of an expected rejection
 /// (`decode-failure` fixtures).
 pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stellar_xdr::Error> {
+    let limits = xdr_limits();
     match type_name {
         XdrTypeName::StellarValue => {
-            StellarValue::from_xdr_base64(base64, Limits::none()).map(DecodedValue::StellarValue)
+            StellarValue::from_xdr_base64(base64, limits).map(DecodedValue::StellarValue)
         }
         XdrTypeName::ContractExecutable => {
-            ContractExecutable::from_xdr_base64(base64, Limits::none())
+            ContractExecutable::from_xdr_base64(base64, limits)
                 .map(DecodedValue::ContractExecutable)
         }
         XdrTypeName::ScVal => {
-            stellar_xdr::ScVal::from_xdr_base64(base64, Limits::none()).map(DecodedValue::ScVal)
+            stellar_xdr::ScVal::from_xdr_base64(base64, limits).map(DecodedValue::ScVal)
         }
         XdrTypeName::TransactionEnvelope => {
-            TransactionEnvelope::from_xdr_base64(base64, Limits::none())
+            TransactionEnvelope::from_xdr_base64(base64, limits)
                 .map(|envelope| DecodedValue::TransactionEnvelope(Box::new(envelope)))
         }
-        XdrTypeName::LedgerEntry => LedgerEntry::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::LedgerEntry => LedgerEntry::from_xdr_base64(base64, limits)
             .map(|entry| DecodedValue::LedgerEntry(Box::new(entry))),
-        XdrTypeName::LedgerKey => LedgerKey::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::LedgerKey => LedgerKey::from_xdr_base64(base64, limits)
             .map(|key| DecodedValue::LedgerKey(Box::new(key))),
-        XdrTypeName::LedgerHeader => LedgerHeader::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::LedgerHeader => LedgerHeader::from_xdr_base64(base64, limits)
             .map(|header| DecodedValue::LedgerHeader(Box::new(header))),
-        XdrTypeName::LedgerCloseMeta => LedgerCloseMeta::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::LedgerCloseMeta => LedgerCloseMeta::from_xdr_base64(base64, limits)
             .map(|meta| DecodedValue::LedgerCloseMeta(Box::new(meta))),
         XdrTypeName::ConfigSettingEntry => {
-            ConfigSettingEntry::from_xdr_base64(base64, Limits::none())
+            ConfigSettingEntry::from_xdr_base64(base64, limits)
                 .map(DecodedValue::ConfigSettingEntry)
         }
         XdrTypeName::TtlEntry => {
-            TtlEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::TtlEntry)
+            TtlEntry::from_xdr_base64(base64, limits).map(DecodedValue::TtlEntry)
         }
         XdrTypeName::AccountEntry => {
-            AccountEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::AccountEntry)
+            AccountEntry::from_xdr_base64(base64, limits).map(DecodedValue::AccountEntry)
         }
-        XdrTypeName::TrustLineEntry => TrustLineEntry::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::TrustLineEntry => TrustLineEntry::from_xdr_base64(base64, limits)
             .map(DecodedValue::TrustLineEntry),
         XdrTypeName::OfferEntry => {
-            OfferEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::OfferEntry)
+            OfferEntry::from_xdr_base64(base64, limits).map(DecodedValue::OfferEntry)
         }
         XdrTypeName::DataEntry => {
-            DataEntry::from_xdr_base64(base64, Limits::none()).map(DecodedValue::DataEntry)
+            DataEntry::from_xdr_base64(base64, limits).map(DecodedValue::DataEntry)
         }
         XdrTypeName::ClaimableBalanceEntry => {
-            ClaimableBalanceEntry::from_xdr_base64(base64, Limits::none())
+            ClaimableBalanceEntry::from_xdr_base64(base64, limits)
                 .map(DecodedValue::ClaimableBalanceEntry)
         }
         XdrTypeName::LiquidityPoolEntry => {
-            LiquidityPoolEntry::from_xdr_base64(base64, Limits::none())
+            LiquidityPoolEntry::from_xdr_base64(base64, limits)
                 .map(DecodedValue::LiquidityPoolEntry)
         }
         XdrTypeName::Asset => {
-            Asset::from_xdr_base64(base64, Limits::none()).map(DecodedValue::Asset)
+            Asset::from_xdr_base64(base64, limits).map(DecodedValue::Asset)
         }
         XdrTypeName::MuxedAccount => {
-            MuxedAccount::from_xdr_base64(base64, Limits::none()).map(DecodedValue::MuxedAccount)
+            MuxedAccount::from_xdr_base64(base64, limits).map(DecodedValue::MuxedAccount)
         }
         XdrTypeName::SignerKey => {
-            SignerKey::from_xdr_base64(base64, Limits::none()).map(DecodedValue::SignerKey)
+            SignerKey::from_xdr_base64(base64, limits).map(DecodedValue::SignerKey)
         }
-        XdrTypeName::TransactionResult => TransactionResult::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::TransactionResult => TransactionResult::from_xdr_base64(base64, limits)
             .map(|res| DecodedValue::TransactionResult(Box::new(res))),
-        XdrTypeName::TransactionMeta => TransactionMeta::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::TransactionMeta => TransactionMeta::from_xdr_base64(base64, limits)
             .map(|meta| DecodedValue::TransactionMeta(Box::new(meta))),
         XdrTypeName::SorobanTransactionMeta => {
-            SorobanTransactionMeta::from_xdr_base64(base64, Limits::none())
+            SorobanTransactionMeta::from_xdr_base64(base64, limits)
                 .map(|meta| DecodedValue::SorobanTransactionMeta(Box::new(meta)))
         }
-        XdrTypeName::DiagnosticEvent => DiagnosticEvent::from_xdr_base64(base64, Limits::none())
+        XdrTypeName::DiagnosticEvent => DiagnosticEvent::from_xdr_base64(base64, limits)
             .map(DecodedValue::DiagnosticEvent),
     }
 }

@@ -209,18 +209,19 @@ pub(crate) enum PnpmWorkspaceParseError {
 pub(crate) fn parse_pnpm_workspace_patterns(
     raw: &str,
 ) -> Result<Vec<String>, PnpmWorkspaceParseError> {
-    let value: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(raw).map_err(|_| PnpmWorkspaceParseError::InvalidYaml)?;
-    let Some(mapping) = value.as_mapping() else {
+    let docs = yaml_rust2::YamlLoader::load_from_str(raw)
+        .map_err(|_| PnpmWorkspaceParseError::InvalidYaml)?;
+    if docs.len() > 1 {
+        return Err(PnpmWorkspaceParseError::InvalidYaml);
+    }
+    let Some(yaml_rust2::Yaml::Hash(mapping)) = docs.first() else {
         return Err(PnpmWorkspaceParseError::Unsupported);
     };
-    if mapping.len() != 1 || !mapping.contains_key(serde_yaml_ng::Value::String("packages".into()))
-    {
+    if mapping.len() != 1 {
         return Err(PnpmWorkspaceParseError::Unsupported);
     }
-    let Some(packages) = value
-        .get("packages")
-        .and_then(serde_yaml_ng::Value::as_sequence)
+    let Some(yaml_rust2::Yaml::Array(packages)) =
+        mapping.get(&yaml_rust2::Yaml::String("packages".into()))
     else {
         return Err(PnpmWorkspaceParseError::Unsupported);
     };

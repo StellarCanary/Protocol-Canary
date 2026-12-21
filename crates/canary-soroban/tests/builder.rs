@@ -906,7 +906,8 @@ fn symbol_limit_counts_utf8_bytes_not_characters() {
     let ScVal::Symbol(symbol) = &values[0] else {
         panic!("expected a symbol");
     };
-    assert_eq!(symbol.to_string(), at_limit);
+    assert_eq!(symbol.as_slice(), at_limit.as_bytes());
+    assert_eq!(symbol.to_utf8_string().unwrap(), at_limit);
 
     let over_limit = "\u{e9}".repeat(17);
     assert_eq!(over_limit.len(), 34);

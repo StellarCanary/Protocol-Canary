@@ -30,6 +30,10 @@ pub fn encode(value: &DecodedValue) -> Result<String, stellar_xdr::Error> {
         DecodedValue::Asset(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::MuxedAccount(v) => v.to_xdr_base64(Limits::none()),
         DecodedValue::SignerKey(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::TransactionResult(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::TransactionMeta(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::SorobanTransactionMeta(v) => v.to_xdr_base64(Limits::none()),
+        DecodedValue::DiagnosticEvent(v) => v.to_xdr_base64(Limits::none()),
     }
 }
 

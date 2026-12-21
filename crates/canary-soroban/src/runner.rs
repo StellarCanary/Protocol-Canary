@@ -11,9 +11,11 @@ use canary_core::{
 use canary_fixtures::LoadedFixture;
 use canary_rpc::RpcClient;
 use stellar_strkey::Strkey;
+use stellar_xdr::{Limits, ReadXdr, ScVal};
 
 use crate::builder::{
-    build_invoke_transaction_envelope, BuilderError, InvocationSpec, ScValInput, MAX_ARG_DEPTH,
+    build_invoke_transaction_envelope, to_scval, BuilderError, InvocationSpec, ScValInput,
+    MAX_ARG_DEPTH,
 };
 use crate::models::{parse_auth_results, SimulationAuthEntry};
 use crate::simulation::simulate;
@@ -112,6 +114,10 @@ pub struct SorobanFixture {
     /// simulation does not meet is a failed check with a diagnostic, not
     /// an engine error.
     pub required_auth: Vec<AuthExpectation>,
+    /// Optional expected return `ScVal` decoded from `results[0].xdr`.
+    pub return_val: Option<ScVal>,
+    /// Optional inclusive upper bound on `minResourceFee`.
+    pub max_min_resource_fee: Option<u64>,
 }
 
 impl SorobanFixture {
@@ -196,7 +202,13 @@ impl SorobanFixture {
             .ok_or_else(|| invalid("missing required table \"expect\"".to_string()))?;
         if let Some(message) = canary_fixtures::unknown_body_keys(
             expect,
-            &["kind", "message_contains", "required_auth"],
+            &[
+                "kind",
+                "message_contains",
+                "required_auth",
+                "return_val",
+                "max_min_resource_fee",
+            ],
         ) {
             return Err(invalid(format!("[expect]: {message}")));
         }
@@ -249,6 +261,59 @@ impl SorobanFixture {
             }
         };
 
+        let return_val = match expect.get("return_val") {
+            None => None,
+            Some(value) => {
+                if !matches!(assertion, SorobanAssertion::SimulationSuccess) {
+                    return Err(invalid(
+                        "expect.return_val is only supported with kind = \"simulation-success\""
+                            .to_string(),
+                    ));
+                }
+                let scval = match value {
+                    toml::Value::Table(_) => {
+                        let input = parse_arg(value, &invalid)?;
+                        to_scval(&input).map_err(|e| invalid(format!("expect.return_val: {e}")))?
+                    }
+                    toml::Value::String(b64) => ScVal::from_xdr_base64(b64, Limits::none())
+                        .map_err(|e| {
+                            invalid(format!(
+                                "expect.return_val is not valid base64 ScVal XDR: {e}"
+                            ))
+                        })?,
+                    _ => {
+                        return Err(invalid(
+                            "expect.return_val must be a { kind, value } table or base64 XDR string"
+                                .to_string(),
+                        ))
+                    }
+                };
+                Some(scval)
+            }
+        };
+
+        let max_min_resource_fee = match expect.get("max_min_resource_fee") {
+            None => None,
+            Some(value) => {
+                if !matches!(assertion, SorobanAssertion::SimulationSuccess) {
+                    return Err(invalid(
+                        "expect.max_min_resource_fee is only supported with kind = \"simulation-success\""
+                            .to_string(),
+                    ));
+                }
+                let fee = value
+                    .as_integer()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| {
+                        invalid(
+                            "expect.max_min_resource_fee must be a non-negative integer"
+                                .to_string(),
+                        )
+                    })?;
+                Some(fee)
+            }
+        };
+
         Ok(SorobanFixture {
             metadata: loaded.metadata.clone(),
             invocation: InvocationSpec {
@@ -260,6 +325,8 @@ impl SorobanFixture {
             },
             assertion,
             required_auth,
+            return_val,
+            max_min_resource_fee,
         })
     }
 }
@@ -602,37 +669,76 @@ fn evaluate(
                     response.error.clone(),
                 );
             }
-            if fixture.required_auth.is_empty() {
-                return (
-                    Status::Pass,
-                    "simulation succeeded as expected".to_string(),
-                    None,
-                );
+            let mut unmet_auth = Vec::new();
+            if !fixture.required_auth.is_empty() {
+                // Auth assertions run against the parsed `auth` entries of
+                // the simulation's `results` (see [`crate::models`]): an
+                // unmet expectation is a failed check with a diagnostic,
+                // never an engine error or a panic.
+                let entries = parse_auth_results(&response.results);
+                unmet_auth = unmet_auth_requirements(&fixture.required_auth, &entries);
             }
-            // Auth assertions run against the parsed `auth` entries of
-            // the simulation's `results` (see [`crate::models`]): an
-            // unmet expectation is a failed check with a diagnostic,
-            // never an engine error or a panic.
-            let entries = parse_auth_results(&response.results);
-            let unmet = unmet_auth_requirements(&fixture.required_auth, &entries);
-            if unmet.is_empty() {
+
+            let mut unmet_other = Vec::new();
+            if let Some(expected_val) = &fixture.return_val {
+                match response.results.first().and_then(|r| r.xdr.as_deref()) {
+                    None => unmet_other.push(format!(
+                        "return_val: expected {expected_val:?}, but simulation response had no results[0].xdr"
+                    )),
+                    Some(xdr_b64) => match ScVal::from_xdr_base64(xdr_b64, Limits::none()) {
+                        Ok(observed_val) if &observed_val == expected_val => {}
+                        Ok(observed_val) => unmet_other.push(format!(
+                            "return_val: expected {expected_val:?}, observed {observed_val:?}"
+                        )),
+                        Err(err) => unmet_other.push(format!(
+                            "return_val: expected {expected_val:?}, but failed to decode results[0].xdr ({xdr_b64:?}): {err}"
+                        )),
+                    },
+                }
+            }
+            if let Some(max_fee) = fixture.max_min_resource_fee {
+                match response.min_resource_fee.as_deref() {
+                    None => unmet_other.push(format!(
+                        "min_resource_fee: expected at most {max_fee}, but simulation response omitted minResourceFee"
+                    )),
+                    Some(fee_str) => match fee_str.parse::<u64>() {
+                        Ok(observed_fee) if observed_fee <= max_fee => {}
+                        Ok(observed_fee) => unmet_other.push(format!(
+                            "min_resource_fee: expected at most {max_fee}, observed {observed_fee}"
+                        )),
+                        Err(err) => unmet_other.push(format!(
+                            "min_resource_fee: expected at most {max_fee}, but observed invalid minResourceFee {fee_str:?}: {err}"
+                        )),
+                    },
+                }
+            }
+
+            if unmet_auth.is_empty() && unmet_other.is_empty() {
+                if fixture.required_auth.is_empty() {
+                    return (
+                        Status::Pass,
+                        "simulation succeeded as expected".to_string(),
+                        None,
+                    );
+                }
                 let count = fixture.required_auth.len();
-                (
+                return (
                     Status::Pass,
                     format!(
                         "simulation succeeded with all {count} required authorization entr{} as expected",
                         if count == 1 { "y" } else { "ies" }
                     ),
                     None,
-                )
-            } else {
-                (
-                    Status::Fail,
-                    "simulation succeeded, but required authorization entries were not satisfied"
-                        .to_string(),
-                    Some(unmet.join("\n")),
-                )
+                );
             }
+
+            let summary = if !unmet_auth.is_empty() && unmet_other.is_empty() {
+                "simulation succeeded, but required authorization entries were not satisfied"
+            } else {
+                "simulation succeeded, but simulation assertions were not satisfied"
+            };
+            unmet_auth.extend(unmet_other);
+            (Status::Fail, summary.to_string(), Some(unmet_auth.join("\n")))
         }
         SorobanAssertion::SimulationError { message_contains } => {
             if response.succeeded() {

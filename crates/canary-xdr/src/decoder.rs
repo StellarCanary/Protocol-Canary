@@ -10,9 +10,10 @@ use std::fmt;
 
 use stellar_xdr::{
     AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, ContractExecutable, DataEntry,
-    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits, LiquidityPoolEntry,
-    MuxedAccount, OfferEntry, ReadXdr, SignerKey, StellarValue, TransactionEnvelope,
-    TrustLineEntry, TtlEntry,
+    DiagnosticEvent, LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, Limits,
+    LiquidityPoolEntry, MuxedAccount, OfferEntry, ReadXdr, SignerKey, SorobanTransactionMeta,
+    StellarValue, TransactionEnvelope, TransactionMeta, TransactionResult, TrustLineEntry,
+    TtlEntry,
 };
 
 /// A type name a fixture can name in its `type` field.
@@ -37,6 +38,10 @@ pub enum XdrTypeName {
     Asset,
     MuxedAccount,
     SignerKey,
+    TransactionResult,
+    TransactionMeta,
+    SorobanTransactionMeta,
+    DiagnosticEvent,
 }
 
 impl fmt::Display for XdrTypeName {
@@ -61,6 +66,10 @@ impl fmt::Display for XdrTypeName {
             XdrTypeName::Asset => f.write_str("Asset"),
             XdrTypeName::MuxedAccount => f.write_str("MuxedAccount"),
             XdrTypeName::SignerKey => f.write_str("SignerKey"),
+            XdrTypeName::TransactionResult => f.write_str("TransactionResult"),
+            XdrTypeName::TransactionMeta => f.write_str("TransactionMeta"),
+            XdrTypeName::SorobanTransactionMeta => f.write_str("SorobanTransactionMeta"),
+            XdrTypeName::DiagnosticEvent => f.write_str("DiagnosticEvent"),
         }
     }
 }
@@ -89,12 +98,17 @@ impl std::str::FromStr for XdrTypeName {
             "Asset" => Ok(XdrTypeName::Asset),
             "MuxedAccount" => Ok(XdrTypeName::MuxedAccount),
             "SignerKey" => Ok(XdrTypeName::SignerKey),
+            "TransactionResult" => Ok(XdrTypeName::TransactionResult),
+            "TransactionMeta" => Ok(XdrTypeName::TransactionMeta),
+            "SorobanTransactionMeta" => Ok(XdrTypeName::SorobanTransactionMeta),
+            "DiagnosticEvent" => Ok(XdrTypeName::DiagnosticEvent),
             other => Err(format!(
                 "unsupported XDR type name {other:?}: supported types are: StellarValue, \
                  ContractExecutable, ScVal, TransactionEnvelope, LedgerEntry, \
                  LedgerKey, LedgerHeader, LedgerCloseMeta, ConfigSettingEntry, TtlEntry, \
                  AccountEntry, TrustLineEntry, OfferEntry, DataEntry, \
-                 ClaimableBalanceEntry, LiquidityPoolEntry, Asset, MuxedAccount, SignerKey"
+                 ClaimableBalanceEntry, LiquidityPoolEntry, Asset, MuxedAccount, SignerKey, \
+                 TransactionResult, TransactionMeta, SorobanTransactionMeta, DiagnosticEvent"
             )),
         }
     }
@@ -135,6 +149,10 @@ pub enum DecodedValue {
     Asset(Asset),
     MuxedAccount(MuxedAccount),
     SignerKey(SignerKey),
+    TransactionResult(Box<TransactionResult>),
+    TransactionMeta(Box<TransactionMeta>),
+    SorobanTransactionMeta(Box<SorobanTransactionMeta>),
+    DiagnosticEvent(DiagnosticEvent),
 }
 
 impl DecodedValue {
@@ -179,6 +197,10 @@ impl DecodedValue {
             DecodedValue::Asset(_) => XdrTypeName::Asset,
             DecodedValue::MuxedAccount(_) => XdrTypeName::MuxedAccount,
             DecodedValue::SignerKey(_) => XdrTypeName::SignerKey,
+            DecodedValue::TransactionResult(_) => XdrTypeName::TransactionResult,
+            DecodedValue::TransactionMeta(_) => XdrTypeName::TransactionMeta,
+            DecodedValue::SorobanTransactionMeta(_) => XdrTypeName::SorobanTransactionMeta,
+            DecodedValue::DiagnosticEvent(_) => XdrTypeName::DiagnosticEvent,
         }
     }
 
@@ -216,6 +238,10 @@ impl DecodedValue {
             DecodedValue::Asset(value) => serde_json::to_value(value),
             DecodedValue::MuxedAccount(value) => serde_json::to_value(value),
             DecodedValue::SignerKey(value) => serde_json::to_value(value),
+            DecodedValue::TransactionResult(value) => serde_json::to_value(value),
+            DecodedValue::TransactionMeta(value) => serde_json::to_value(value),
+            DecodedValue::SorobanTransactionMeta(value) => serde_json::to_value(value),
+            DecodedValue::DiagnosticEvent(value) => serde_json::to_value(value),
         }
     }
 }
@@ -547,6 +573,16 @@ pub fn decode(type_name: XdrTypeName, base64: &str) -> Result<DecodedValue, stel
         XdrTypeName::SignerKey => {
             SignerKey::from_xdr_base64(base64, Limits::none()).map(DecodedValue::SignerKey)
         }
+        XdrTypeName::TransactionResult => TransactionResult::from_xdr_base64(base64, Limits::none())
+            .map(|res| DecodedValue::TransactionResult(Box::new(res))),
+        XdrTypeName::TransactionMeta => TransactionMeta::from_xdr_base64(base64, Limits::none())
+            .map(|meta| DecodedValue::TransactionMeta(Box::new(meta))),
+        XdrTypeName::SorobanTransactionMeta => {
+            SorobanTransactionMeta::from_xdr_base64(base64, Limits::none())
+                .map(|meta| DecodedValue::SorobanTransactionMeta(Box::new(meta)))
+        }
+        XdrTypeName::DiagnosticEvent => DiagnosticEvent::from_xdr_base64(base64, Limits::none())
+            .map(DecodedValue::DiagnosticEvent),
     }
 }
 
@@ -608,6 +644,15 @@ pub(crate) fn decode_with_offset(
         }
         XdrTypeName::SignerKey => {
             read_xdr_from_base64(type_name, base64_text).map(DecodedValue::SignerKey)
+        }
+        XdrTypeName::TransactionResult => read_xdr_from_base64(type_name, base64_text)
+            .map(|res| DecodedValue::TransactionResult(Box::new(res))),
+        XdrTypeName::TransactionMeta => read_xdr_from_base64(type_name, base64_text)
+            .map(|meta| DecodedValue::TransactionMeta(Box::new(meta))),
+        XdrTypeName::SorobanTransactionMeta => read_xdr_from_base64(type_name, base64_text)
+            .map(|meta| DecodedValue::SorobanTransactionMeta(Box::new(meta))),
+        XdrTypeName::DiagnosticEvent => {
+            read_xdr_from_base64(type_name, base64_text).map(DecodedValue::DiagnosticEvent)
         }
     }
 }

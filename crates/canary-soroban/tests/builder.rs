@@ -8,15 +8,21 @@
 //! that a string was produced.
 
 use canary_soroban::{
-    build_invoke_transaction_envelope, BuilderError, InvocationSpec, OperationBuilder, ScValInput,
-    ValidationError, MAX_ARG_DEPTH,
+    build_create_contract_v2_transaction_envelope, build_invoke_transaction_envelope,
+    build_upload_wasm_transaction_envelope, BuilderError, ContractExecutableInput,
+    ContractIdPreimageInput, CreateContractV2Spec, InvocationSpec, OperationBuilder, ScValInput,
+    UploadWasmSpec, ValidationError, MAX_ARG_DEPTH,
 };
-use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract};
+use stellar_strkey::{
+    ed25519::{MuxedAccount as StrkeyMuxedAccount, PublicKey as StrkeyPublicKey},
+    Contract as StrkeyContract,
+};
 use stellar_xdr::{
-    AccountId, BumpSequenceOp, ContractId, Duration, Hash, HostFunction, Int128Parts, Int256Parts,
-    Limits, Operation, OperationBody, PublicKey, ReadXdr, ScAddress, ScBytes, ScMap, ScMapEntry,
-    ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope, UInt128Parts, UInt256Parts,
-    Uint256,
+    AccountId, BumpSequenceOp, ContractExecutable, ContractId, ContractIdPreimage,
+    ContractIdPreimageFromAddress, Duration, Hash, HostFunction, Int128Parts, Int256Parts, Limits,
+    MuxedEd25519Account, Operation, OperationBody, PublicKey, ReadXdr, ScAddress, ScBytes, ScMap,
+    ScMapEntry, ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope, UInt128Parts,
+    UInt256Parts, Uint256,
 };
 
 /// A well-formed but arbitrary account/contract pair (all-zero payload bytes)
@@ -539,6 +545,40 @@ fn encodes_a_contract_address() {
 }
 
 #[test]
+fn encodes_a_muxed_account_address() {
+    let muxed = StrkeyMuxedAccount {
+        ed25519: [5; 32],
+        id: 42,
+    }
+    .to_string()
+    .to_string();
+    let values = encode(vec![ScValInput::Address(muxed)]);
+    assert_eq!(
+        values,
+        vec![ScVal::Address(ScAddress::MuxedAccount(
+            MuxedEd25519Account {
+                id: 42,
+                ed25519: Uint256([5; 32]),
+            }
+        ))]
+    );
+}
+
+#[test]
+fn rejects_an_m_address_with_a_bad_checksum() {
+    let mut address = StrkeyMuxedAccount {
+        ed25519: [5; 32],
+        id: 42,
+    }
+    .to_string()
+    .to_string();
+    let last = address.pop().unwrap();
+    address.push(if last == 'A' { 'B' } else { 'A' });
+    let message = conversion_message(build_err(vec![ScValInput::Address(address)]));
+    assert!(message.contains("not a valid address"), "{message}");
+}
+
+#[test]
 fn rejects_a_g_address_with_a_bad_checksum() {
     let mut address = account_strkey(7);
     let last = address.pop().unwrap();
@@ -549,7 +589,7 @@ fn rejects_a_g_address_with_a_bad_checksum() {
 
 #[test]
 fn rejects_malformed_and_wrong_kind_addresses() {
-    for bad in ["", "G", "not-an-address", "CABC", "gaaaa"] {
+    for bad in ["", "G", "M", "not-an-address", "CABC", "MABC", "gaaaa"] {
         let err = build_err(vec![ScValInput::Address(bad.to_string())]);
         assert!(
             matches!(err, BuilderError::ArgumentConversionError { .. }),
@@ -830,4 +870,179 @@ fn cap87_ml_dsa_byte_arguments_encode_and_roundtrip_as_xdr() {
             ScVal::Bytes(ScBytes(vec![0xabu8; ctx_len].try_into().unwrap()))
         );
     }
+}
+
+#[test]
+fn builds_upload_contract_wasm_envelope_and_roundtrips() {
+    let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let spec = UploadWasmSpec {
+        source_account: account_strkey(1),
+        wasm: wasm.clone(),
+        sequence_number: 42,
+    };
+
+    let base64 = build_upload_wasm_transaction_envelope(&spec).expect("builds");
+    let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+        .expect("the built envelope must decode as valid XDR");
+    let TransactionEnvelope::Tx(envelope) = envelope else {
+        panic!("expected a transaction envelope");
+    };
+    assert_eq!(envelope.tx.seq_num, SequenceNumber(42));
+    let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+        panic!("expected InvokeHostFunction");
+    };
+    let HostFunction::UploadContractWasm(decoded_wasm) = &invoke.host_function else {
+        panic!("expected UploadContractWasm");
+    };
+    assert_eq!(decoded_wasm.as_slice(), wasm.as_slice());
+}
+
+#[test]
+fn rejects_empty_wasm_or_invalid_source_in_upload_wasm() {
+    let empty_err = build_upload_wasm_transaction_envelope(&UploadWasmSpec {
+        source_account: account_strkey(1),
+        wasm: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(empty_err, BuilderError::InvalidArgument(_)));
+
+    let source_err = build_upload_wasm_transaction_envelope(&UploadWasmSpec {
+        source_account: "not-a-strkey".to_string(),
+        wasm: vec![0x00, 0x61, 0x73, 0x6d],
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(source_err, BuilderError::InvalidSourceAccount { .. }));
+}
+
+#[test]
+fn builds_create_contract_v2_envelope_with_wasm_hash_and_constructor_args() {
+    let spec = CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: format!("0x{}", "ab".repeat(32)),
+        },
+        executable: ContractExecutableInput::WasmHash("cd".repeat(32)),
+        constructor_args: vec![ScValInput::U32(7), ScValInput::Bool(true)],
+        sequence_number: 99,
+    };
+
+    let base64 = build_create_contract_v2_transaction_envelope(&spec).expect("builds");
+    let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+        .expect("the built envelope must decode as valid XDR");
+    let TransactionEnvelope::Tx(envelope) = envelope else {
+        panic!("expected a transaction envelope");
+    };
+    assert_eq!(envelope.tx.seq_num, SequenceNumber(99));
+    let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+        panic!("expected InvokeHostFunction");
+    };
+    let HostFunction::CreateContractV2(create_args) = &invoke.host_function else {
+        panic!("expected CreateContractV2");
+    };
+    assert_eq!(
+        create_args.contract_id_preimage,
+        ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+            address: ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
+                [2; 32]
+            )))),
+            salt: Uint256([0xab; 32]),
+        })
+    );
+    assert_eq!(
+        create_args.executable,
+        ContractExecutable::Wasm(Hash([0xcd; 32]))
+    );
+    assert_eq!(
+        create_args.constructor_args.as_slice(),
+        &[ScVal::U32(7), ScVal::Bool(true)]
+    );
+}
+
+#[test]
+fn builds_create_contract_v2_envelope_for_stellar_asset() {
+    let spec = CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: contract_strkey(3),
+            salt: "00".repeat(32),
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    };
+
+    let base64 = build_create_contract_v2_transaction_envelope(&spec).expect("builds");
+    let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+        .expect("the built envelope must decode as valid XDR");
+    let TransactionEnvelope::Tx(envelope) = envelope else {
+        panic!("expected a transaction envelope");
+    };
+    let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+        panic!("expected InvokeHostFunction");
+    };
+    let HostFunction::CreateContractV2(create_args) = &invoke.host_function else {
+        panic!("expected CreateContractV2");
+    };
+    assert_eq!(create_args.executable, ContractExecutable::StellarAsset);
+    assert!(create_args.constructor_args.is_empty());
+}
+
+#[test]
+fn rejects_invalid_create_contract_v2_inputs() {
+    let bad_salt = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: "0xdeadbeef".to_string(),
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        bad_salt,
+        BuilderError::ArgumentConversionError { kind: "salt", .. }
+    ));
+
+    let bad_hash = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: "00".repeat(32),
+        },
+        executable: ContractExecutableInput::WasmHash("zzzz".to_string()),
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        bad_hash,
+        BuilderError::ArgumentConversionError {
+            kind: "wasm_hash",
+            ..
+        }
+    ));
+
+    let bad_address = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: "not-an-address".to_string(),
+            salt: "00".repeat(32),
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        bad_address,
+        BuilderError::ArgumentConversionError {
+            kind: "address",
+            ..
+        }
+    ));
 }

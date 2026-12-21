@@ -7,11 +7,12 @@
 
 use stellar_strkey::{ed25519::PublicKey as StrkeyPublicKey, Contract as StrkeyContract, Strkey};
 use stellar_xdr::{
-    AccountId, ContractId, Duration, Hash, HostFunction, Int128Parts, Int256Parts,
-    InvokeContractArgs, InvokeHostFunctionOp, Limits, Memo, MuxedAccount, Operation, OperationBody,
-    Preconditions, PublicKey, ScAddress, ScBytes, ScMap, ScMapEntry, ScString, ScSymbol, ScVal,
-    ScVec, SequenceNumber, TimePoint, Transaction, TransactionEnvelope, TransactionExt,
-    TransactionV1Envelope, UInt128Parts, UInt256Parts, Uint256, VecM, WriteXdr,
+    AccountId, ContractExecutable, ContractId, ContractIdPreimage, ContractIdPreimageFromAddress,
+    CreateContractArgsV2, Duration, Hash, HostFunction, Int128Parts, Int256Parts,
+    InvokeContractArgs, InvokeHostFunctionOp, Limits, Memo, MuxedAccount, MuxedEd25519Account,
+    Operation, OperationBody, Preconditions, PublicKey, ScAddress, ScBytes, ScMap, ScMapEntry,
+    ScString, ScSymbol, ScVal, ScVec, SequenceNumber, TimePoint, Transaction, TransactionEnvelope,
+    TransactionExt, TransactionV1Envelope, UInt128Parts, UInt256Parts, Uint256, VecM, WriteXdr,
 };
 
 /// Deepest nesting of `Vec`/`Map` containers an argument may have.
@@ -106,8 +107,8 @@ pub enum BuilderError {
     IntegerOverflowError { value: String, bits: u16 },
 
     /// A `Bytes` or `Address` argument could not be converted: malformed
-    /// hex or base64, or a string that is not a `G...` account or `C...`
-    /// contract address (including a bad strkey checksum).
+    /// hex or base64, or a string that is not a `G...` account, `C...`
+    /// contract, or `M...` muxed account address (including a bad strkey checksum).
     #[error("argument conversion error ({kind}): {reason}")]
     ArgumentConversionError { kind: &'static str, reason: String },
 
@@ -178,8 +179,9 @@ pub enum ScValInput {
     /// a string such as `abcd`, which is valid in both alphabets.
     Bytes(String),
     /// Maps to the XDR [`ScVal::Address`] variant. A `G...` account strkey
-    /// becomes an account address and a `C...` strkey a contract address.
-    /// Secret seeds and other strkey kinds are rejected.
+    /// becomes an account address, a `C...` strkey a contract address, and
+    /// an `M...` strkey a muxed account address. Secret seeds and other
+    /// strkey kinds are rejected.
     Address(String),
     /// Maps to the XDR [`ScVal::Vec`] variant. Nesting is limited to
     /// [`MAX_ARG_DEPTH`] levels.
@@ -214,6 +216,49 @@ pub struct InvocationSpec {
     /// The `source_account` sequence number written into the envelope. It is
     /// not validated against the network, since the transaction is only
     /// simulated and never submitted.
+    pub sequence_number: i64,
+}
+
+/// Everything needed to build an unsigned `UploadContractWasm` transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadWasmSpec {
+    /// The `G...` account strkey used as the envelope's source account.
+    pub source_account: String,
+    /// Raw Wasm bytecode to upload.
+    pub wasm: Vec<u8>,
+    /// The `source_account` sequence number written into the envelope.
+    pub sequence_number: i64,
+}
+
+/// Preimage used to derive a deployed contract's ID in [`CreateContractV2Spec`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContractIdPreimageInput {
+    /// Derive the contract ID from a deployer address (`G...`, `C...`, or
+    /// `M...`) and a 32-byte hex-encoded salt (optional `0x` prefix).
+    Address { address: String, salt: String },
+}
+
+/// Executable target for a contract deployed via [`CreateContractV2Spec`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ContractExecutableInput {
+    /// Deploy from an already-uploaded Wasm hash (32-byte hex, optional `0x` prefix).
+    WasmHash(String),
+    /// Deploy a Stellar Asset Contract (SAC).
+    StellarAsset,
+}
+
+/// Everything needed to build an unsigned `CreateContractV2` transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateContractV2Spec {
+    /// The `G...` account strkey used as the envelope's source account.
+    pub source_account: String,
+    /// Contract ID preimage (deployer address + salt).
+    pub preimage: ContractIdPreimageInput,
+    /// Contract executable (uploaded Wasm hash or Stellar Asset).
+    pub executable: ContractExecutableInput,
+    /// Constructor arguments passed to the contract's `__constructor`, in order.
+    pub constructor_args: Vec<ScValInput>,
+    /// The `source_account` sequence number written into the envelope.
     pub sequence_number: i64,
 }
 
@@ -499,7 +544,7 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
     if value.starts_with('S') {
         return Err(conversion_error(
             "address",
-            "a secret seed is not an address; expected a G... account or C... contract address (value not shown)",
+            "a secret seed is not an address; expected a G... account, C... contract, or M... muxed account address (value not shown)",
         ));
     }
     match Strkey::from_string(value) {
@@ -507,9 +552,15 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
             PublicKey::PublicKeyTypeEd25519(Uint256(key.0)),
         ))),
         Ok(Strkey::Contract(contract)) => Ok(ScAddress::Contract(ContractId(Hash(contract.0)))),
+        Ok(Strkey::MuxedAccountEd25519(muxed)) => {
+            Ok(ScAddress::MuxedAccount(MuxedEd25519Account {
+                id: muxed.id,
+                ed25519: Uint256(muxed.ed25519),
+            }))
+        }
         Ok(_) => Err(conversion_error(
             "address",
-            format!("{value:?} is not a G... account or C... contract address"),
+            format!("{value:?} is not a G... account, C... contract, or M... muxed account address"),
         )),
         Err(error) => Err(conversion_error(
             "address",
@@ -531,7 +582,7 @@ fn describe_map_key(key: &ScVal) -> String {
     }
 }
 
-fn to_scval(input: &ScValInput) -> Result<ScVal, BuilderError> {
+pub(crate) fn to_scval(input: &ScValInput) -> Result<ScVal, BuilderError> {
     to_scval_nested(input, 0)
 }
 
@@ -627,15 +678,76 @@ fn to_scalar(input: &ScValInput) -> Result<ScVal, BuilderError> {
     })
 }
 
-/// Builds an unsigned `TransactionEnvelope` invoking a Soroban contract
-/// function, encoded as base64 XDR ready to pass to `simulateTransaction`.
-pub fn build_invoke_transaction_envelope(spec: &InvocationSpec) -> Result<String, BuilderError> {
-    let source_bytes = StrkeyPublicKey::from_string(&spec.source_account)
+/// Parses a 32-byte hex string (with optional `0x`/`0X` prefix) into `[u8; 32]`.
+fn parse_hex_32(kind: &'static str, value: &str) -> Result<[u8; 32], BuilderError> {
+    let digits = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
+    let bytes = decode_hex(digits).map_err(|err| match err {
+        BuilderError::ArgumentConversionError { reason, .. } => conversion_error(kind, reason),
+        other => other,
+    })?;
+    bytes.try_into().map_err(|vec: Vec<u8>| {
+        conversion_error(
+            kind,
+            format!("expected 32 bytes (64 hex chars), got {} bytes", vec.len()),
+        )
+    })
+}
+
+/// Builds an unsigned `TransactionEnvelope` wrapping a single [`HostFunction`]
+/// operation, encoded as base64 XDR ready for `simulateTransaction`.
+fn build_host_function_envelope(
+    source_account: &str,
+    sequence_number: i64,
+    host_function: HostFunction,
+) -> Result<String, BuilderError> {
+    let source_bytes = StrkeyPublicKey::from_string(source_account)
         .map_err(|e| BuilderError::InvalidSourceAccount {
-            account: spec.source_account.clone(),
+            account: source_account.to_string(),
             reason: e.to_string(),
         })?
         .0;
+
+    let operation = Operation {
+        source_account: None,
+        body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+            host_function,
+            auth: VecM::default(),
+        }),
+    };
+
+    // The operation list is validated before the envelope exists, so an
+    // invalid zero-operation envelope cannot be constructed here or handed
+    // downstream to simulation.
+    let operations = OperationBuilder::new().with_operation(operation).build()?;
+
+    let transaction = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(source_bytes)),
+        fee: 100,
+        seq_num: SequenceNumber(sequence_number),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: operations
+            .try_into()
+            .map_err(|e: stellar_xdr::Error| BuilderError::Encode(e.to_string()))?,
+        ext: TransactionExt::V0,
+    };
+
+    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx: transaction,
+        signatures: VecM::default(),
+    });
+
+    envelope
+        .to_xdr_base64(Limits::none())
+        .map_err(|e| BuilderError::Encode(e.to_string()))
+}
+
+/// Builds an unsigned `TransactionEnvelope` invoking a Soroban contract
+/// function, encoded as base64 XDR ready to pass to `simulateTransaction`.
+pub fn build_invoke_transaction_envelope(spec: &InvocationSpec) -> Result<String, BuilderError> {
     let contract_bytes = StrkeyContract::from_string(&spec.contract_id)
         .map_err(|e| BuilderError::InvalidContractId {
             contract: spec.contract_id.clone(),
@@ -662,39 +774,74 @@ pub fn build_invoke_transaction_envelope(spec: &InvocationSpec) -> Result<String
             .map_err(|e: stellar_xdr::Error| BuilderError::InvalidArgument(e.to_string()))?,
     };
 
-    let operation = Operation {
-        source_account: None,
-        body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-            host_function: HostFunction::InvokeContract(invoke_args),
-            auth: VecM::default(),
-        }),
+    build_host_function_envelope(
+        &spec.source_account,
+        spec.sequence_number,
+        HostFunction::InvokeContract(invoke_args),
+    )
+}
+
+/// Builds an unsigned `TransactionEnvelope` uploading Soroban contract Wasm,
+/// encoded as base64 XDR ready to pass to `simulateTransaction`.
+pub fn build_upload_wasm_transaction_envelope(
+    spec: &UploadWasmSpec,
+) -> Result<String, BuilderError> {
+    if spec.wasm.is_empty() {
+        return Err(BuilderError::InvalidArgument(
+            "wasm bytecode must not be empty".to_string(),
+        ));
+    }
+    let wasm = VecM::try_from(spec.wasm.clone())
+        .map_err(|e| BuilderError::InvalidArgument(e.to_string()))?;
+    build_host_function_envelope(
+        &spec.source_account,
+        spec.sequence_number,
+        HostFunction::UploadContractWasm(wasm),
+    )
+}
+
+/// Builds an unsigned `TransactionEnvelope` deploying a Soroban contract via
+/// `CreateContractV2`, encoded as base64 XDR ready to pass to `simulateTransaction`.
+pub fn build_create_contract_v2_transaction_envelope(
+    spec: &CreateContractV2Spec,
+) -> Result<String, BuilderError> {
+    let contract_id_preimage = match &spec.preimage {
+        ContractIdPreimageInput::Address { address, salt } => {
+            let sc_address = parse_address(address)?;
+            let salt_bytes = parse_hex_32("salt", salt)?;
+            ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+                address: sc_address,
+                salt: Uint256(salt_bytes),
+            })
+        }
     };
 
-    // The operation list is validated before the envelope exists, so an
-    // invalid zero-operation envelope cannot be constructed here or handed
-    // downstream to simulation.
-    let operations = OperationBuilder::new().with_operation(operation).build()?;
+    let executable = match &spec.executable {
+        ContractExecutableInput::WasmHash(hash) => {
+            let hash_bytes = parse_hex_32("wasm_hash", hash)?;
+            ContractExecutable::Wasm(Hash(hash_bytes))
+        }
+        ContractExecutableInput::StellarAsset => ContractExecutable::StellarAsset,
+    };
 
-    let transaction = Transaction {
-        source_account: MuxedAccount::Ed25519(Uint256(source_bytes)),
-        fee: 100,
-        seq_num: SequenceNumber(spec.sequence_number),
-        cond: Preconditions::None,
-        memo: Memo::None,
-        operations: operations
+    let mut constructor_args = Vec::with_capacity(spec.constructor_args.len());
+    for input in &spec.constructor_args {
+        constructor_args.push(to_scval(input)?);
+    }
+
+    let create_args = CreateContractArgsV2 {
+        contract_id_preimage,
+        executable,
+        constructor_args: constructor_args
             .try_into()
-            .map_err(|e: stellar_xdr::Error| BuilderError::Encode(e.to_string()))?,
-        ext: TransactionExt::V0,
+            .map_err(|e: stellar_xdr::Error| BuilderError::InvalidArgument(e.to_string()))?,
     };
 
-    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
-        tx: transaction,
-        signatures: VecM::default(),
-    });
-
-    envelope
-        .to_xdr_base64(Limits::none())
-        .map_err(|e| BuilderError::Encode(e.to_string()))
+    build_host_function_envelope(
+        &spec.source_account,
+        spec.sequence_number,
+        HostFunction::CreateContractV2(create_args),
+    )
 }
 
 #[cfg(test)]

@@ -13,8 +13,8 @@ pub use client::{
 pub use models::{
     FeeDistribution, FeeStatsResponse, GetHealthResponse, GetLedgerEntriesResponse,
     GetLedgersResponse, GetTransactionResponse, GetTransactionsResponse, LatestLedger,
-    LedgerEntryResult, LedgerHeaderInfo, NetworkInfo, SimulationRequest, SimulationResponse,
-    TransactionStatus, VersionInfoResponse,
+    LedgerEntryResult, LedgerHeaderInfo, NetworkInfo, ResourceConfig, SimulationRequest,
+    SimulationResponse, TransactionStatus, VersionInfoResponse,
 };
 pub use runner::{
     observe_health, observe_latest_ledger, observe_network, DefaultRpcRunner, EventTopicsAssertion,

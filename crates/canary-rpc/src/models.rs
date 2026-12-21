@@ -149,12 +149,30 @@ pub struct FeeDistribution {
     pub ledger_count: u32,
 }
 
+/// Resource budgeting options for `simulateTransaction`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceConfig {
+    /// Extra CPU instructions to allow beyond the simulated budget.
+    ///
+    /// The endpoint applies its own default when this is omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_leeway: Option<u64>,
+}
+
 /// The parameters of `simulateTransaction`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulationRequest {
     /// A base64-encoded, unsigned `TransactionEnvelope` XDR.
     pub transaction: String,
+    /// Optional resource budgeting options; omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_config: Option<ResourceConfig>,
+    /// Optional authorization mode (`enforce`, `record`, or
+    /// `record_allow_nonroot`); omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_mode: Option<String>,
 }
 
 /// One filter for `getEvents`.
@@ -475,6 +493,50 @@ mod tests {
         let json = r#"{"passphrase":"x","protocolVersion":28,"someNewField":true}"#;
         let info: NetworkInfo = serde_json::from_str(json).unwrap();
         assert_eq!(info.protocol_version, 28);
+    }
+
+    #[test]
+    fn simulation_request_omits_absent_options() {
+        let request = SimulationRequest {
+            transaction: "AAAA".to_string(),
+            resource_config: None,
+            auth_mode: None,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json, json!({"transaction": "AAAA"}));
+    }
+
+    #[test]
+    fn simulation_request_serializes_resource_config_and_auth_mode() {
+        let request = SimulationRequest {
+            transaction: "AAAA".to_string(),
+            resource_config: Some(ResourceConfig {
+                instruction_leeway: Some(50000),
+            }),
+            auth_mode: Some("record".to_string()),
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "transaction": "AAAA",
+                "resourceConfig": {"instructionLeeway": 50000},
+                "authMode": "record"
+            })
+        );
+    }
+
+    #[test]
+    fn simulation_request_omits_empty_resource_config_leeway() {
+        let request = SimulationRequest {
+            transaction: "AAAA".to_string(),
+            resource_config: Some(ResourceConfig {
+                instruction_leeway: None,
+            }),
+            auth_mode: None,
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json, json!({"transaction": "AAAA", "resourceConfig": {}}));
     }
 
     #[test]

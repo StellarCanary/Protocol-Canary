@@ -46,6 +46,14 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
+    #[error(
+        "configuration file {path} is a symbolic link; a configuration file must be a regular file"
+    )]
+    Symlink { path: PathBuf },
+
+    #[error("configuration file {path} is not a regular file")]
+    NotRegularFile { path: PathBuf },
+
     #[error("failed to parse configuration file {path}: {source}")]
     Parse {
         path: PathBuf,
@@ -67,7 +75,24 @@ impl From<ConfigError> for CanaryError {
 }
 
 /// Loads and validates a configuration file at an explicit path.
+///
+/// Rejects symbolic links (including dangling links) and non-regular files
+/// before reading.
 pub fn load(path: &Path) -> Result<ConfigFile, ConfigError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| ConfigError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if metadata.file_type().is_symlink() {
+        return Err(ConfigError::Symlink {
+            path: path.to_path_buf(),
+        });
+    }
+    if !metadata.is_file() {
+        return Err(ConfigError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
     let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
@@ -79,11 +104,21 @@ pub fn load(path: &Path) -> Result<ConfigFile, ConfigError> {
 ///
 /// Returns `Ok(None)` (not an error) when the file does not exist: a
 /// project with no configuration file uses the built-in defaults rather
-/// than failing.
+/// than failing. Symbolic links (including dangling links) and non-regular
+/// files return an error rather than being followed or treated as absent.
 pub fn load_from_root(root: &Path) -> Result<Option<ConfigFile>, ConfigError> {
     let path = root.join(CONFIG_FILE_NAME);
-    if !path.exists() {
-        return Ok(None);
+    match std::fs::symlink_metadata(&path) {
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(ConfigError::Read { path, source }),
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(ConfigError::Symlink { path });
+            }
+            if !metadata.is_file() {
+                return Err(ConfigError::NotRegularFile { path });
+            }
+        }
     }
     load(&path).map(Some)
 }
@@ -889,6 +924,54 @@ mod tests {
         let err = load(&path).unwrap_err();
         let canary_err: CanaryError = err.into();
         assert!(matches!(canary_err, CanaryError::Configuration(_)));
+    }
+
+    #[test]
+    fn load_and_load_from_root_reject_a_directory() {
+        let dir = tempdir::TempDir::new("canary-config-dir");
+        let cfg_dir = dir.path.join(CONFIG_FILE_NAME);
+        std::fs::create_dir(&cfg_dir).unwrap();
+
+        let err = load(&cfg_dir).unwrap_err();
+        assert!(matches!(err, ConfigError::NotRegularFile { .. }), "{err}");
+
+        let root_err = load_from_root(&dir.path).unwrap_err();
+        assert!(
+            matches!(root_err, ConfigError::NotRegularFile { .. }),
+            "{root_err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_and_load_from_root_reject_symlinks_and_dangling_symlinks() {
+        let dir = tempdir::TempDir::new("canary-config-symlink");
+        let target = dir.path.join("real.toml");
+        std::fs::write(&target, "version = 1\nprotocol = 28\n").unwrap();
+        let link = dir.path.join(CONFIG_FILE_NAME);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(matches!(
+            load(&link).unwrap_err(),
+            ConfigError::Symlink { .. }
+        ));
+        assert!(matches!(
+            load_from_root(&dir.path).unwrap_err(),
+            ConfigError::Symlink { .. }
+        ));
+
+        let dangling_dir = tempdir::TempDir::new("canary-config-dangling");
+        let dangling = dangling_dir.path.join(CONFIG_FILE_NAME);
+        std::os::unix::fs::symlink(dangling_dir.path.join("missing.toml"), &dangling).unwrap();
+
+        assert!(matches!(
+            load(&dangling).unwrap_err(),
+            ConfigError::Symlink { .. }
+        ));
+        assert!(matches!(
+            load_from_root(&dangling_dir.path).unwrap_err(),
+            ConfigError::Symlink { .. }
+        ));
     }
 
     /// Minimal temp-dir helper, avoiding a `tempfile` dev-dependency for a

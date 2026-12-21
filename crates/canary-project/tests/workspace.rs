@@ -341,6 +341,57 @@ fn a_manifest_without_workspace_members_has_no_scan() {
 }
 
 #[test]
+fn an_unparseable_root_cargo_manifest_is_reported() {
+    let dir = Scratch::new("root-unparseable");
+    dir.write("Cargo.toml", "this is = = not toml");
+
+    let scan = scan_cargo_workspace(dir.path());
+    assert!(scan.members.is_empty());
+    assert_eq!(codes(&scan), ["manifest-unparseable"]);
+    assert!(scan.diagnostics[0].detail.contains("Cargo.toml"));
+}
+
+#[test]
+fn an_oversized_root_cargo_manifest_is_reported_and_not_read() {
+    let dir = Scratch::new("root-too-large");
+    let mut text = String::from("[workspace]\nmembers = [\"a\"]\n# ");
+    text.push_str(&"x".repeat(1024 * 1024));
+    dir.write("Cargo.toml", &text);
+
+    let scan = scan_cargo_workspace(dir.path());
+    assert!(scan.members.is_empty());
+    assert_eq!(codes(&scan), ["manifest-too-large"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_cargo_manifest_is_skipped_with_diagnostic() {
+    let dir = Scratch::new("root-symlink");
+    let outside = Scratch::new("root-symlink-target");
+    outside.workspace(&["a"]);
+    outside.member("a", &["soroban-sdk"]);
+    std::os::unix::fs::symlink(
+        outside.path().join("Cargo.toml"),
+        dir.path().join("Cargo.toml"),
+    )
+    .unwrap();
+
+    let scan = scan_cargo_workspace(dir.path());
+    assert!(scan.members.is_empty());
+    assert_eq!(codes(&scan), ["symlink-skipped"]);
+    assert!(scan.diagnostics[0].detail.contains("Cargo.toml"));
+}
+
+#[test]
+fn a_missing_root_cargo_manifest_has_no_scan() {
+    let dir = Scratch::new("root-missing");
+
+    let scan = scan_cargo_workspace(dir.path());
+    assert!(scan.members.is_empty());
+    assert!(scan.diagnostics.is_empty());
+}
+
+#[test]
 fn results_are_stable_across_runs() {
     let dir = Scratch::new("stable");
     dir.workspace(&["c/*", "extra"]);

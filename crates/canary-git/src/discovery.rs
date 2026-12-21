@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,6 +24,10 @@ pub enum GitDiscoveryError {
     /// The HEAD file or the referenced branch could not be resolved.
     #[error("invalid or unresolvable HEAD reference: {0}")]
     InvalidReference(String),
+
+    /// A `.git` or `HEAD` path is a symbolic link and is not followed.
+    #[error("symbolic link not allowed at '{path}'")]
+    SymlinkNotAllowed { path: PathBuf },
 
     /// An I/O error occurred during discovery.
     #[error("I/O error during git discovery: {0}")]
@@ -139,8 +144,11 @@ fn resolve_ref_sha(
         }
 
         let packed_refs = common_dir.join("packed-refs");
-        if let Ok(content) = fs::read_to_string(&packed_refs) {
-            for line in content.lines() {
+        if let Ok(file) = fs::File::open(&packed_refs) {
+            for line in BufReader::new(file).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
                 let line = line.trim();
                 if line.starts_with('#') || line.starts_with('^') || line.is_empty() {
                     continue;
@@ -204,11 +212,18 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
             (path_ref.to_path_buf(), path_ref.join(".git"))
         };
 
-    if !git_path.exists() {
-        return Err(GitDiscoveryError::NotFound(git_path));
+    let git_meta = match fs::symlink_metadata(&git_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(GitDiscoveryError::NotFound(git_path));
+        }
+        Err(error) => return Err(GitDiscoveryError::Io(error)),
+    };
+    if git_meta.file_type().is_symlink() {
+        return Err(GitDiscoveryError::SymlinkNotAllowed { path: git_path });
     }
 
-    let (resolved_gitdir, common_dir) = if git_path.is_file() {
+    let (resolved_gitdir, common_dir) = if git_meta.is_file() {
         let bytes = fs::read(&git_path)?;
         let content =
             String::from_utf8(bytes).map_err(|_| GitDiscoveryError::CorruptPointerFile {
@@ -275,16 +290,29 @@ pub fn resolve_head(path: impl AsRef<Path>) -> Result<HeadInfo, GitDiscoveryErro
         };
 
         (resolved, common)
-    } else if git_path.is_dir() {
+    } else if git_meta.is_dir() {
         (git_path.clone(), git_path)
     } else {
         return Err(GitDiscoveryError::NotFound(git_path));
     };
 
     let head_file = resolved_gitdir.join("HEAD");
-    if !head_file.is_file() {
+    let head_meta = match fs::symlink_metadata(&head_file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(GitDiscoveryError::InvalidReference(format!(
+                "HEAD file not found at '{}'",
+                head_file.display()
+            )));
+        }
+        Err(error) => return Err(GitDiscoveryError::Io(error)),
+    };
+    if head_meta.file_type().is_symlink() {
+        return Err(GitDiscoveryError::SymlinkNotAllowed { path: head_file });
+    }
+    if !head_meta.is_file() {
         return Err(GitDiscoveryError::InvalidReference(format!(
-            "HEAD file not found at '{}'",
+            "HEAD path is not a regular file at '{}'",
             head_file.display()
         )));
     }
@@ -364,6 +392,38 @@ mod tests {
         let git_dir = root.join(".git");
         std::fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
         git_dir
+    }
+
+    fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_dir(target, link).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
+    }
+
+    fn try_symlink_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).is_ok()
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target, link).is_ok()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, link);
+            false
+        }
     }
 
     #[test]
@@ -496,5 +556,163 @@ mod tests {
             }
             other => panic!("expected DanglingPointer, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn resolve_head_rejects_symlinked_git_path() {
+        let scratch = Scratch::new("symlink-git");
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let outside = scratch.path().join("outside-gitdir");
+        std::fs::create_dir_all(&outside).unwrap();
+        let sha = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        std::fs::write(outside.join("HEAD"), format!("{sha}\n")).unwrap();
+
+        if !try_symlink_dir(&outside, &repo.join(".git")) {
+            eprintln!("skipping: this platform cannot create directory symbolic links");
+            return;
+        }
+
+        let err = resolve_head(&repo).unwrap_err();
+        match err {
+            GitDiscoveryError::SymlinkNotAllowed { path } => {
+                assert!(path.ends_with(".git"), "{}", path.display());
+            }
+            other => panic!("expected SymlinkNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_rejects_dangling_symlinked_git_path() {
+        let scratch = Scratch::new("dangling-symlink-git");
+        let repo = scratch.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let missing = scratch.path().join("missing-gitdir");
+
+        if !try_symlink_dir(&missing, &repo.join(".git")) {
+            eprintln!("skipping: this platform cannot create directory symbolic links");
+            return;
+        }
+
+        let err = resolve_head(&repo).unwrap_err();
+        match err {
+            GitDiscoveryError::SymlinkNotAllowed { path } => {
+                assert!(path.ends_with(".git"), "{}", path.display());
+            }
+            other => panic!("expected SymlinkNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_rejects_symlinked_head_file() {
+        let scratch = Scratch::new("symlink-head");
+        let repo = scratch.path().join("repo");
+        let git_dir = init_gitdir(&repo);
+        let outside = scratch.path().join("outside-head");
+        let sha = "ffffffffffffffffffffffffffffffffffffffff";
+        std::fs::write(&outside, format!("{sha}\n")).unwrap();
+
+        if !try_symlink_file(&outside, &git_dir.join("HEAD")) {
+            eprintln!("skipping: this platform cannot create file symbolic links");
+            return;
+        }
+
+        let err = resolve_head(&repo).unwrap_err();
+        match err {
+            GitDiscoveryError::SymlinkNotAllowed { path } => {
+                assert!(path.ends_with("HEAD"), "{}", path.display());
+            }
+            other => panic!("expected SymlinkNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_head_rejects_dangling_symlinked_head_file() {
+        let scratch = Scratch::new("dangling-symlink-head");
+        let repo = scratch.path().join("repo");
+        let git_dir = init_gitdir(&repo);
+        let missing = scratch.path().join("missing-head");
+
+        if !try_symlink_file(&missing, &git_dir.join("HEAD")) {
+            eprintln!("skipping: this platform cannot create file symbolic links");
+            return;
+        }
+
+        let err = resolve_head(&repo).unwrap_err();
+        match err {
+            GitDiscoveryError::SymlinkNotAllowed { path } => {
+                assert!(path.ends_with("HEAD"), "{}", path.display());
+            }
+            other => panic!("expected SymlinkNotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_ref_sha_reads_packed_refs() {
+        let scratch = Scratch::new("packed-refs");
+        let git_dir = init_gitdir(scratch.path());
+        let sha = "1111111111111111111111111111111111111111";
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted\n{sha} refs/heads/main\n"),
+        )
+        .unwrap();
+
+        let resolved = resolve_ref_sha(&git_dir, &git_dir, "refs/heads/main").unwrap();
+        assert_eq!(resolved.as_deref(), Some(sha));
+    }
+
+    #[test]
+    fn resolve_ref_sha_ignores_comments_and_peeled_lines_in_packed_refs() {
+        let scratch = Scratch::new("packed-refs-peeled");
+        let git_dir = init_gitdir(scratch.path());
+        let main_sha = "2222222222222222222222222222222222222222";
+        let tag_sha = "3333333333333333333333333333333333333333";
+        let peeled_sha = "4444444444444444444444444444444444444444";
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            format!(
+                "# pack-refs with: peeled fully-peeled sorted\n\
+                 # a comment referencing refs/heads/commented\n\
+                 {main_sha} refs/heads/main\n\
+                 {tag_sha} refs/tags/v1.0\n\
+                 ^{peeled_sha}\n"
+            ),
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_ref_sha(&git_dir, &git_dir, "refs/heads/main")
+                .unwrap()
+                .as_deref(),
+            Some(main_sha)
+        );
+        assert_eq!(
+            resolve_ref_sha(&git_dir, &git_dir, "refs/tags/v1.0")
+                .unwrap()
+                .as_deref(),
+            Some(tag_sha)
+        );
+        assert_eq!(
+            resolve_ref_sha(&git_dir, &git_dir, "refs/heads/commented").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_ref_sha_prefers_loose_refs_over_packed_refs() {
+        let scratch = Scratch::new("loose-precedence");
+        let git_dir = init_gitdir(scratch.path());
+        let packed_sha = "5555555555555555555555555555555555555555";
+        let loose_sha = "6666666666666666666666666666666666666666";
+        std::fs::write(
+            git_dir.join("packed-refs"),
+            format!("{packed_sha} refs/heads/main\n"),
+        )
+        .unwrap();
+        std::fs::write(git_dir.join("refs/heads/main"), format!("{loose_sha}\n")).unwrap();
+
+        let resolved = resolve_ref_sha(&git_dir, &git_dir, "refs/heads/main").unwrap();
+        assert_eq!(resolved.as_deref(), Some(loose_sha));
     }
 }

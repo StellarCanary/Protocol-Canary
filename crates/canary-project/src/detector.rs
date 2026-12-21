@@ -154,46 +154,50 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
     let mut manifests = Vec::new();
     let mut inspected = Vec::new();
     let mut all_evidence = Vec::new();
+    let mut diagnostics = Vec::new();
 
     // 1. Root Cargo.toml (read and parsed once; reused for Cargo workspace scan)
     let root_cargo = root.join("Cargo.toml");
-    let root_cargo_eligible_for_workspace =
-        std::fs::symlink_metadata(&root_cargo).is_ok_and(|meta| {
-            !meta.file_type().is_symlink()
-                && meta.is_file()
-                && meta.len() <= crate::workspace::MAX_MANIFEST_BYTES
-        });
-    let root_cargo_value = if let Ok(raw) = std::fs::read_to_string(&root_cargo) {
-        inspected.push("Cargo.toml".to_string());
-        if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
-            let deps = parse_cargo_dependencies_from_value(&value);
-            manifests.push(project_manifest_from_deps(&deps, "Cargo.toml"));
-            for dep in deps {
-                record_dep_evidence(
-                    &dep.name,
-                    &dep.section,
-                    "Cargo.toml",
-                    "cargo",
-                    &mut all_evidence,
-                );
+    let mut root_cargo_value = None;
+    if let Ok(meta) = std::fs::symlink_metadata(&root_cargo) {
+        if meta.file_type().is_symlink() {
+            diagnostics.push(crate::workspace::Diagnostic {
+                code: crate::workspace::DiagnosticCode::SymlinkSkipped,
+                detail: "Cargo.toml is a symbolic link and was not followed".to_string(),
+            });
+        } else if meta.is_file() {
+            if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
+                diagnostics.push(crate::workspace::Diagnostic {
+                    code: crate::workspace::DiagnosticCode::ManifestTooLarge,
+                    detail: format!(
+                        "Cargo.toml is larger than {} bytes",
+                        crate::workspace::MAX_MANIFEST_BYTES
+                    ),
+                });
+            } else if let Ok(raw) = std::fs::read_to_string(&root_cargo) {
+                inspected.push("Cargo.toml".to_string());
+                if let Ok(value) = toml::from_str::<toml::Value>(&raw) {
+                    let deps = parse_cargo_dependencies_from_value(&value);
+                    manifests.push(project_manifest_from_deps(&deps, "Cargo.toml"));
+                    for dep in deps {
+                        record_dep_evidence(
+                            &dep.name,
+                            &dep.section,
+                            "Cargo.toml",
+                            "cargo",
+                            &mut all_evidence,
+                        );
+                    }
+                    root_cargo_value = Some(value);
+                }
             }
-            Some(value)
-        } else {
-            None
         }
-    } else {
-        None
-    };
+    }
 
     // 2. Cargo workspace members (reuses parsed member manifests and dependencies)
-    let workspace_scan = scan_cargo_workspace_detailed_from_value(
-        root,
-        root_cargo_eligible_for_workspace
-            .then_some(root_cargo_value.as_ref())
-            .flatten(),
-    );
+    let workspace_scan = scan_cargo_workspace_detailed_from_value(root, root_cargo_value.as_ref());
     let cargo_member_count = workspace_scan.members.len();
-    let mut diagnostics = workspace_scan.diagnostics;
+    diagnostics.extend(workspace_scan.diagnostics);
     let mut workspace_members = Vec::new();
     for member in workspace_scan.members {
         workspace_members.push(member.path);
@@ -252,10 +256,6 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                 code: crate::workspace::DiagnosticCode::SymlinkSkipped,
                 detail: "package.json is a symbolic link and was not followed".to_string(),
             });
-            if let Ok(raw) = std::fs::read_to_string(&root_pkg) {
-                inspected.push("package.json".to_string());
-                root_pkg_value = serde_json::from_str::<serde_json::Value>(&raw).ok();
-            }
         } else if meta.is_file() {
             if meta.len() > crate::workspace::MAX_MANIFEST_BYTES {
                 diagnostics.push(crate::workspace::Diagnostic {
@@ -265,10 +265,6 @@ pub fn detect_details(root: &Path) -> DetailedDetection {
                         crate::workspace::MAX_MANIFEST_BYTES
                     ),
                 });
-                if let Ok(raw) = std::fs::read_to_string(&root_pkg) {
-                    inspected.push("package.json".to_string());
-                    root_pkg_value = serde_json::from_str::<serde_json::Value>(&raw).ok();
-                }
             } else {
                 match std::fs::read_to_string(&root_pkg) {
                     Ok(raw) => {
@@ -1720,6 +1716,98 @@ mod tests {
             .collect();
         assert_eq!(unparseable.len(), 1);
         assert!(unparseable[0].detail.contains("package.json"));
+    }
+
+    #[test]
+    fn oversized_root_cargo_manifest_emits_diagnostic_and_is_not_inspected() {
+        let dir = crate::test_support::temp_dir("detect-root-cargo-oversized");
+        let mut text = String::from("[package]\nname = \"c\"\nversion = \"0.1.0\"\n# ");
+        text.push_str(&"x".repeat(crate::workspace::MAX_MANIFEST_BYTES as usize));
+        std::fs::write(dir.path.join("Cargo.toml"), text).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"Cargo.toml".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::ManifestTooLarge)
+            .expect("expected ManifestTooLarge diagnostic");
+        assert!(diag.detail.contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn oversized_root_package_json_emits_diagnostic_and_is_not_inspected() {
+        let dir = crate::test_support::temp_dir("detect-root-pkg-oversized");
+        let text = format!(
+            "{{\"name\":\"root\",\"description\":\"{}\"}}",
+            "x".repeat(crate::workspace::MAX_MANIFEST_BYTES as usize)
+        );
+        std::fs::write(dir.path.join("package.json"), text).unwrap();
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"package.json".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::ManifestTooLarge)
+            .expect("expected ManifestTooLarge diagnostic");
+        assert!(diag.detail.contains("package.json"));
+    }
+
+    #[test]
+    fn symlinked_root_cargo_manifest_is_skipped_with_diagnostic() {
+        let dir = crate::test_support::temp_dir("detect-root-cargo-symlink");
+        let outside = crate::test_support::temp_dir("detect-root-cargo-symlink-target");
+        let target = outside.path.join("Cargo.toml");
+        std::fs::write(
+            &target,
+            "[package]\nname = \"c\"\nversion = \"0.1.0\"\n\n[dependencies]\nsoroban-sdk = \"22\"\n",
+        )
+        .unwrap();
+
+        if !try_symlink_file(&target, &dir.path.join("Cargo.toml")) {
+            eprintln!("skipping: this platform cannot create symbolic links");
+            return;
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"Cargo.toml".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::SymlinkSkipped)
+            .expect("expected SymlinkSkipped diagnostic");
+        assert!(diag.detail.contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn symlinked_root_package_json_is_skipped_with_diagnostic() {
+        let dir = crate::test_support::temp_dir("detect-root-pkg-symlink");
+        let outside = crate::test_support::temp_dir("detect-root-pkg-symlink-target");
+        let target = outside.path.join("package.json");
+        std::fs::write(
+            &target,
+            r#"{"dependencies":{"@stellar/stellar-sdk":"^13"}}"#,
+        )
+        .unwrap();
+
+        if !try_symlink_file(&target, &dir.path.join("package.json")) {
+            eprintln!("skipping: this platform cannot create symbolic links");
+            return;
+        }
+
+        let details = detect_details(&dir.path);
+        assert_eq!(details.context.project_type, ProjectType::Unknown);
+        assert!(!details.inspected.contains(&"package.json".to_string()));
+        let diag = details
+            .diagnostics
+            .iter()
+            .find(|d| d.code == crate::workspace::DiagnosticCode::SymlinkSkipped)
+            .expect("expected SymlinkSkipped diagnostic");
+        assert!(diag.detail.contains("package.json"));
     }
 
     #[test]

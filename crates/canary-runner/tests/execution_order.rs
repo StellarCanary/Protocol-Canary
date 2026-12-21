@@ -116,45 +116,81 @@ fn soroban_fixture(id: &str, sequence_number: i64) -> SorobanFixture {
     .expect("soroban body parses")
 }
 
-fn network_response() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": {
+fn echo_response(
+    result: serde_json::Value,
+    delay: Option<Duration>,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    move |request: &wiremock::Request| {
+        let id = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("id").cloned())
+            .unwrap_or(serde_json::Value::Null);
+        let mut response = ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result.clone()
+        }));
+        if let Some(delay) = delay {
+            response = response.set_delay(delay);
+        }
+        response
+    }
+}
+
+fn echo_error(
+    error: serde_json::Value,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    move |request: &wiremock::Request| {
+        let id = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|body| body.get("id").cloned())
+            .unwrap_or(serde_json::Value::Null);
+        ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": error.clone()
+        }))
+    }
+}
+
+fn network_response(
+    delay: Option<Duration>,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    echo_response(
+        json!({
             "passphrase": "Test SDF Network ; September 2015",
             "protocolVersion": 28
-        }
-    }))
+        }),
+        delay,
+    )
 }
 
-fn ledger_response() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": { "id": "AAAA", "protocolVersion": 28, "sequence": 1000 }
-    }))
+fn ledger_response(
+    delay: Option<Duration>,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    echo_response(
+        json!({ "id": "AAAA", "protocolVersion": 28, "sequence": 1000 }),
+        delay,
+    )
 }
 
-fn simulation_success() -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "result": { "latestLedger": 1000, "transactionData": "AAAA" }
-    }))
+fn simulation_success(
+    delay: Option<Duration>,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    echo_response(
+        json!({ "latestLedger": 1000, "transactionData": "AAAA" }),
+        delay,
+    )
 }
 
 /// Mounts a mock for a Soroban fixture's unique envelope, optionally delayed.
 async fn mount_simulation(server: &MockServer, fixture: &SorobanFixture, delay: Option<Duration>) {
     let envelope = canary_soroban::build_invoke_transaction_envelope(&fixture.invocation)
         .expect("the invocation builds");
-    let mut response = simulation_success();
-    if let Some(delay) = delay {
-        response = response.set_delay(delay);
-    }
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains(envelope))
-        .respond_with(response)
+        .respond_with(simulation_success(delay))
         .mount(server)
         .await;
 }
@@ -169,13 +205,13 @@ async fn results_keep_surface_grouping_and_fixture_order_when_latency_reverses_c
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getNetwork"))
-        .respond_with(network_response().set_delay(Duration::from_millis(300)))
+        .respond_with(network_response(Some(Duration::from_millis(300))))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getLatestLedger"))
-        .respond_with(ledger_response())
+        .respond_with(ledger_response(None))
         .mount(&server)
         .await;
 
@@ -246,13 +282,13 @@ async fn ordering_is_stable_across_repeated_runs_with_different_latencies() {
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getNetwork"))
-        .respond_with(network_response().set_delay(Duration::from_millis(150)))
+        .respond_with(network_response(Some(Duration::from_millis(150))))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getLatestLedger"))
-        .respond_with(ledger_response().set_delay(Duration::from_millis(50)))
+        .respond_with(ledger_response(Some(Duration::from_millis(50))))
         .mount(&server)
         .await;
 
@@ -378,13 +414,13 @@ async fn max_concurrency_zero_with_rpc_fixtures_completes_in_planned_order() {
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getNetwork"))
-        .respond_with(network_response())
+        .respond_with(network_response(None))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getLatestLedger"))
-        .respond_with(ledger_response())
+        .respond_with(ledger_response(None))
         .mount(&server)
         .await;
 
@@ -488,17 +524,16 @@ async fn one_failing_concurrent_check_does_not_abort_its_siblings() {
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getNetwork"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "error": { "code": -32602, "message": "invalid params" }
+        .respond_with(echo_error(json!({
+            "code": -32602,
+            "message": "invalid params"
         })))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getLatestLedger"))
-        .respond_with(ledger_response())
+        .respond_with(ledger_response(None))
         .mount(&server)
         .await;
 
@@ -539,17 +574,16 @@ async fn errors_and_passes_mixed_across_surfaces_are_all_reported() {
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getNetwork"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "error": { "code": -32602, "message": "invalid params" }
+        .respond_with(echo_error(json!({
+            "code": -32602,
+            "message": "invalid params"
         })))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/"))
         .and(body_string_contains("getLatestLedger"))
-        .respond_with(ledger_response())
+        .respond_with(ledger_response(None))
         .mount(&server)
         .await;
     let soroban = soroban_fixture("p28-soroban-mixed", 1);

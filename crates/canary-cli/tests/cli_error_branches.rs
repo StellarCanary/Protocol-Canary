@@ -539,6 +539,64 @@ fn check_rejects_a_zero_live_cache_ttl() {
 }
 
 #[test]
+fn check_rejects_an_empty_network_passphrase() {
+    let project = TempProject::new("cli-err-empty-passphrase");
+    // A runnable fixture, so only the passphrase can stop the command.
+    project.write("fixtures/present.toml", &xdr_fixture("present"));
+    let spellings: [&[&str]; 2] = [&["--network-passphrase", ""], &["--network-passphrase="]];
+    for args in spellings {
+        let output = run(&project, "check", args);
+        assert_usage_error(
+            &output,
+            &format!("check {args:?}"),
+            &[
+                "invalid value ''",
+                "--network-passphrase",
+                "the passphrase cannot be empty",
+            ],
+        );
+    }
+
+    // The same project runs once the passphrase is not empty.
+    let output = run(
+        &project,
+        "check",
+        &["--network-passphrase", "Test SDF Network ; September 2015"],
+    );
+    assert_exit(&output, "check with a passphrase", 0, &[]);
+}
+
+#[test]
+fn check_accepts_zero_max_concurrency_but_not_a_non_u32_value() {
+    let project = TempProject::new("cli-err-max-concurrency");
+    project.write("fixtures/present.toml", &xdr_fixture("present"));
+
+    // `0` is not an error branch: the parser accepts it and the runner
+    // treats it as 1. The clamp itself only affects network fixtures and is
+    // covered against a mock server in `check_max_concurrency.rs`.
+    for value in ["0", "1"] {
+        let context = format!("check --max-concurrency {value}");
+        let output = run(&project, "check", &["--max-concurrency", value]);
+        assert_exit(&output, &context, 0, &[]);
+        assert!(
+            stdout(&output).contains("1/1 applicable checks passed."),
+            "{context}: {}",
+            stdout(&output)
+        );
+    }
+
+    for value in ["-1", "many"] {
+        let arg = format!("--max-concurrency={value}");
+        let output = run(&project, "check", &[&arg]);
+        assert_usage_error(
+            &output,
+            &format!("check {arg}"),
+            &[&format!("invalid value '{value}'"), "--max-concurrency"],
+        );
+    }
+}
+
+#[test]
 fn check_rejects_an_unknown_surface() {
     let project = TempProject::new("cli-err-surface");
     let output = run(&project, "check", &["--surface", "horizon"]);

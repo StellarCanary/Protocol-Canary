@@ -551,3 +551,89 @@ async fn exceeding_max_min_resource_fee_fails_with_diagnostic() {
     assert!(details.contains("300"), "{details}");
     assert!(details.contains("500"), "{details}");
 }
+
+#[tokio::test]
+async fn return_val_base64_xdr_matches_and_invalid_results_xdr_fails_gracefully() {
+    use stellar_xdr::{Limits, ScVal, WriteXdr};
+
+    let expected_xdr = ScVal::Bool(true).to_xdr_base64(Limits::none()).unwrap();
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "minResourceFee": "0",
+            "results": [{ "auth": [], "xdr": expected_xdr }]
+        }
+    }))
+    .await;
+
+    let pass_fixture = fixture(
+        "p28-sim-return-b64-pass",
+        &format!("kind = \"simulation-success\"\nmax_min_resource_fee = 0\nreturn_val = \"{expected_xdr}\"\n"),
+    );
+    let result = run(&server, &pass_fixture).await;
+    assert_eq!(result.status, Status::Pass);
+
+    let corrupted_server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "results": [{ "auth": [], "xdr": "!!!not-base64!!!" }]
+        }
+    }))
+    .await;
+    let fail_result = run(&corrupted_server, &pass_fixture).await;
+    assert_eq!(fail_result.status, Status::Fail);
+    let details = fail_result.details.as_deref().unwrap_or("");
+    assert!(
+        details.contains("failed to decode results[0].xdr"),
+        "{details}"
+    );
+}
+
+#[tokio::test]
+async fn omitted_min_resource_fee_when_asserted_fails_gracefully() {
+    let server = server_answering(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "latestLedger": 1000,
+            "results": []
+        }
+    }))
+    .await;
+
+    let fixture = fixture(
+        "p28-sim-fee-omitted",
+        "kind = \"simulation-success\"\nmax_min_resource_fee = 100\n",
+    );
+
+    let result = run(&server, &fixture).await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.as_deref().unwrap_or("");
+    assert!(details.contains("omitted minResourceFee"), "{details}");
+}
+
+#[test]
+fn invalid_return_val_and_max_min_resource_fee_configs_are_rejected() {
+    let parse_expect = |expect_toml: &str| {
+        let toml = format!(
+            "id = \"p28-sim-invalid-expect\"\nprotocol = 28\nsurface = \"soroban\"\ncategory = \"cap-85\"\ndescription = \"invalid expect config\"\nsource_account = \"{}\"\ncontract_id = \"{}\"\nfunction = \"ping\"\nsequence_number = 1\n\n[expect]\n{expect_toml}",
+            StrkeyPublicKey([0u8; 32]),
+            StrkeyContract([0u8; 32]),
+        );
+        let loaded =
+            canary_fixtures::parse_fixture_str(&toml, std::path::Path::new("invalid.toml"))
+                .expect("fixture metadata parses");
+        SorobanFixture::from_loaded(&loaded)
+    };
+
+    assert!(parse_expect("kind = \"simulation-error\"\nreturn_val = \"AAAA\"").is_err());
+    assert!(parse_expect("kind = \"simulation-error\"\nmax_min_resource_fee = 100").is_err());
+    assert!(parse_expect("kind = \"simulation-success\"\nreturn_val = \"not-xdr\"").is_err());
+    assert!(parse_expect("kind = \"simulation-success\"\nreturn_val = 123").is_err());
+    assert!(parse_expect("kind = \"simulation-success\"\nmax_min_resource_fee = -1").is_err());
+    assert!(parse_expect("kind = \"simulation-success\"\nmax_min_resource_fee = \"100\"").is_err());
+}

@@ -31,7 +31,7 @@ Packages in the `tests/cap87-env` dependency graph (`soroban-sdk = "=30.0.0"`, `
 ### Option 1: Retain Isolated Test Crate (`tests/cap87-env`)
 
 - **Compatibility**: Preserves `rust-version = "1.88"` across all workspace crates and keeps `soroban-sdk` (and its 226-package dependency tree, including `soroban-env-host`) out of the root `Cargo.lock`.
-- **Maintenance cost**: Low disruption to published crates, but `tests/cap87-env` is excluded from `cargo test --workspace` and `.github/workflows/ci.yml`, and `tests/cap87-env/.gitignore` ignores `Cargo.lock`. Without an explicit `1.91.0` CI step, the crate can silently drift.
+- **Maintenance cost**: Low disruption to published crates, and `.github/workflows/ci.yml` now runs `tests/cap87-env` in a dedicated `cap87-env` job pinned to Rust `1.91.0` with its own checked-in `tests/cap87-env/Cargo.lock`. However, `tests/cap87-env` remains excluded from `cargo test --workspace` and requires maintaining a separate lockfile and CI job.
 
 ### Option 2: Move Tests into `crates/canary-soroban` (`dev-dependencies`)
 
@@ -46,18 +46,18 @@ Packages in the `tests/cap87-env` dependency graph (`soroban-sdk = "=30.0.0"`, `
 ## Ecosystem & Policy Effects
 
 - **Published crate consumers**: Library crates (`canary-core`, `canary-xdr`, `canary-soroban`, etc.) currently guarantee Rust `1.88` compatibility. Raising `rust-version` to `1.91` should be paired with a coordinated `0.x.0` release.
-- **CI toolchains**: `.github/workflows/ci.yml` currently validates `1.88.0` in the `msrv` job and `1.91.0` (via `rust-toolchain.toml`) in `test` and `docs`. `tests/cap87-env` is not yet invoked in CI.
+- **CI toolchains**: `.github/workflows/ci.yml` validates `1.88.0` in the `msrv` job, `1.91.0` (via `rust-toolchain.toml`) in `test` and `docs`, and `1.91.0` in the standalone `cap87-env` job for `tests/cap87-env`.
 - **Dependency resolution**: Merging `tests/cap87-env` into the root workspace unifies `Cargo.lock` under Cargo resolver v2, which also brings `soroban-sdk` transitive crates into `cargo audit` scans.
 - **Release policy**: `docs/releasing.md` already specifies `rust-toolchain.toml` (`1.91.0`) for reproducible release builds, so release binaries are unaffected.
 
 ## Recommendation & Migration Sequence
 
-**Recommended near-term path**: Retain **Option 1** (`tests/cap87-env` as an isolated crate) while keeping workspace MSRV at `1.88`. To prevent bit-rot, maintainers can optionally add a `1.91.0` check/test step for `tests/cap87-env` in CI without altering the `1.88.0` MSRV job.
+**Recommended near-term path**: Retain **Option 1** (`tests/cap87-env` as an isolated crate, tested by the dedicated `1.91.0` `cap87-env` job in `.github/workflows/ci.yml`) while keeping workspace MSRV at `1.88`.
 
 **If maintainers choose to raise the workspace MSRV to `1.91` (Option 3)**, execute the following sequence:
 
 1. **Release planning**: Document the MSRV bump (`1.88` → `1.91`) for the next `0.x.0` release.
 2. **Workspace manifest (`Cargo.toml`)**: Update `[workspace.package]` `rust-version = "1.88"` to `"1.91"`.
-3. **CI workflow (`.github/workflows/ci.yml`)**: Update the `msrv` job (`MSRV (Rust 1.88.0)` toolchain, cache keys `msrv-1.88.0`, and `cargo +1.88.0` commands) to `1.91.0` (or remove the redundant job if `test` already pins `1.91.0`).
+3. **CI workflow (`.github/workflows/ci.yml`)**: Update the `msrv` job (`MSRV (Rust 1.88.0)` toolchain, cache keys `msrv-1.88.0`, and `cargo +1.88.0` commands) to `1.91.0` (or remove the redundant job if `test` already pins `1.91.0`), and remove the separate `cap87-env` job once the tests are integrated into `canary-soroban`.
 4. **Integrate CAP-87 tests (`crates/canary-soroban/Cargo.toml`, `tests/cap87-env/`)**: Move `ml-dsa` and `soroban-sdk` `dev-dependencies` and `tests/cap87-env/tests/cap87_ml_dsa_env.rs` into `crates/canary-soroban/`, regenerate `Cargo.lock`, and remove `tests/cap87-env/`.
 5. **Verify**: Run `cargo fmt --all --check`, `cargo check --workspace --all-targets --locked`, `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc --workspace --no-deps --locked`, and `cargo audit`.

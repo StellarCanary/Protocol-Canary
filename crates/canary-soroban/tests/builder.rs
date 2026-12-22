@@ -579,6 +579,90 @@ fn rejects_an_m_address_with_a_bad_checksum() {
 }
 
 #[test]
+fn encodes_muxed_account_id_boundaries_and_nested_collections() {
+    for id in [0_u64, u64::MAX] {
+        let muxed = StrkeyMuxedAccount {
+            ed25519: [0xab; 32],
+            id,
+        }
+        .to_string()
+        .to_string();
+        let values = encode(vec![
+            ScValInput::Address(muxed.clone()),
+            ScValInput::Vec(vec![ScValInput::Address(muxed.clone())]),
+            ScValInput::Map(vec![(ScValInput::Address(muxed), ScValInput::U32(1))]),
+        ]);
+        let expected = ScVal::Address(ScAddress::MuxedAccount(MuxedEd25519Account {
+            id,
+            ed25519: Uint256([0xab; 32]),
+        }));
+        assert_eq!(values[0], expected);
+        assert_eq!(
+            values[1],
+            ScVal::Vec(Some(ScVec(vec![expected.clone()].try_into().unwrap())))
+        );
+        assert_eq!(
+            values[2],
+            ScVal::Map(Some(ScMap(
+                vec![ScMapEntry {
+                    key: expected,
+                    val: ScVal::U32(1),
+                }]
+                .try_into()
+                .unwrap()
+            )))
+        );
+    }
+}
+
+#[test]
+fn duplicate_muxed_address_map_keys_are_rejected_with_the_key_description() {
+    let muxed = StrkeyMuxedAccount {
+        ed25519: [9; 32],
+        id: 12345,
+    }
+    .to_string()
+    .to_string();
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Address(muxed.clone()), ScValInput::U32(1)),
+        (ScValInput::Address(muxed.clone()), ScValInput::U32(2)),
+    ])]);
+    match &err {
+        BuilderError::DuplicateMapKey { key } => {
+            assert!(key.contains(&muxed), "{key}");
+        }
+        other => panic!("expected DuplicateMapKey, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_truncated_and_corrupted_m_addresses() {
+    let valid = StrkeyMuxedAccount {
+        ed25519: [5; 32],
+        id: 42,
+    }
+    .to_string()
+    .to_string();
+    let truncated = &valid[..valid.len() - 4];
+    let mut corrupted_prefix = valid.clone();
+    corrupted_prefix.replace_range(1..2, if &valid[1..2] == "A" { "B" } else { "A" });
+
+    for bad in [truncated, corrupted_prefix.as_str(), "MAAAAAAA"] {
+        let err = build_err(vec![ScValInput::Address(bad.to_string())]);
+        assert!(
+            matches!(
+                err,
+                BuilderError::ArgumentConversionError {
+                    kind: "address",
+                    ..
+                }
+            ),
+            "{bad:?}: expected address ArgumentConversionError, got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_a_g_address_with_a_bad_checksum() {
     let mut address = account_strkey(7);
     let last = address.pop().unwrap();

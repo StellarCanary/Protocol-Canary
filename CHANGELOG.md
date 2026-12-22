@@ -6,6 +6,16 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Soroban invocation arguments of kind `address` accept CAP-84 muxed contract
+  strkeys (`W...`), encoded as `ScAddress::MuxedContract` (#850).
+- RPC fixtures can use `method = "get-transactions"`, including `startLedger`
+  and `pagination` in `[request]`. `canary-rpc` library: adds
+  `RpcMethod::GetTransactions` and the required trait method
+  `RpcClient::get_transactions_raw`, which other implementations of
+  `RpcClient` must provide (#854).
+- CI runs the standalone CAP-87 host conformance harness (`tests/cap87-env`)
+  on Rust 1.91.0, and its negative cases now require exactly
+  `Error(Crypto, InvalidInput)` (#852, #853).
 - `canary-config` library: `EnvOverrides` and `resolve_settings_with_env`
   resolve `network`, `rpc_url` and `fixtures_dir` as CLI > environment >
   `.stellar-canary.toml` > defaults, reading `STELLAR_CANARY_NETWORK`,

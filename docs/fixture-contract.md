@@ -156,7 +156,7 @@ which surface crate parses its body:
 | `surface` | Parsed by | Expected body fields |
 |---|---|---|
 | `"xdr"` | `canary_xdr::XdrFixture::from_loaded` | `type` (`"StellarValue"`, `"ContractExecutable"`, `"ScVal"`, `"LedgerEntry"`, or `"TransactionEnvelope"`), `kind` (`"decode-success"` \| `"decode-failure"` \| `"roundtrip"` \| `"encode-equals"` \| `"decode-json-equals"`), `value_base64`, `expected_base64` (only for `encode-equals`), and `expected_json` (only for `decode-json-equals`: JSON text compared structurally with the decoded value's `stellar-xdr` JSON form; see the fixtures guide) |
-| `"rpc"` | `canary_rpc::RpcFixture::from_loaded` | `method` (`"get-network"` \| `"get-latest-ledger"`), `[[assert]]` array of `{kind, field, value?, expected_type?}` |
+| `"rpc"` | `canary_rpc::RpcFixture::from_loaded` | `method` (`"get-network"` \| `"get-latest-ledger"` \| `"get-health"` \| `"get-version-info"` \| `"get-fee-stats"` \| `"get-ledger-entries"` \| `"get-transaction"` \| `"get-transactions"` \| `"get-ledgers"` \| `"get-events"`), optional `[request]` table for the methods that take parameters, `[[assert]]` array of `{kind, field, value?, expected_type?}` |
 | `"soroban"` | `canary_soroban::SorobanFixture::from_loaded` | `source_account`, `contract_id`, `function`, `sequence_number`, optional `[[args]]`, and `[expect]` (`{kind = "simulation-success"}` or `{kind = "simulation-error", message_contains?}`) |
 
 For detailed authoring rules, supported types, base64 XDR payloads, and composite structures (`vec`, `map`) for Soroban arguments (`[[args]]`) and XDR `ScVal` fixtures, see [`fixtures/scval.md`](fixtures/scval.md).

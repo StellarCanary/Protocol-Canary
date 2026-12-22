@@ -92,7 +92,7 @@ target project doesn't have is **skipped**, not failed.
 | `surface` | Required body fields |
 |---|---|
 | `xdr` | `type` (`StellarValue` \| `ContractExecutable` \| `ScVal` \| `LedgerEntry` \| `LedgerKey` \| `TransactionEnvelope` \| `LedgerHeader` \| `LedgerCloseMeta` \| `ConfigSettingEntry` \| `TtlEntry` \| `AccountEntry` \| `TrustLineEntry` \| `OfferEntry` \| `DataEntry` \| `ClaimableBalanceEntry` \| `LiquidityPoolEntry` \| `Asset` \| `MuxedAccount` \| `SignerKey`), `kind` (`decode-success` \| `decode-failure` \| `roundtrip` \| `encode-equals` \| `decode-json-equals`), `value_base64`, `expected_base64` (only for `encode-equals`), and `expected_json` (only for `decode-json-equals`) |
-| `rpc` | `method` (`get-network` \| `get-latest-ledger`), `assert` — an array of `{kind, field, value?, expected_type?}` |
+| `rpc` | `method` (`get-network` \| `get-latest-ledger` \| `get-health` \| `get-version-info` \| `get-fee-stats` \| `get-ledger-entries` \| `get-transaction` \| `get-transactions` \| `get-ledgers` \| `get-events`), optional `[request]` parameters for the methods that take them, `assert` — an array of `{kind, field, value?, expected_type?}` |
 | `soroban` | `source_account`, `contract_id`, `function`, `sequence_number`, optional `args`, and `expect` (`{kind = "simulation-success"}` or `{kind = "simulation-error", message_contains?}`; `simulation-success` may additionally declare `[[expect.required_auth]]` entries — `{address, function_name?, min_sub_invocations?}` — checked against the simulation's reported authorization entries) |
 
 #### Comparing decoded XDR to expected JSON

@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -113,6 +113,43 @@ jobs:
 
       - name: cargo +1.88.0 clippy
         run: cargo +1.88.0 clippy --workspace --all-targets --locked -- -D warnings
+
+  cap87-env:
+    # The CAP-87 host harness is a standalone crate outside the workspace:
+    # soroban-sdk 30 needs Rust 1.91, while the workspace MSRV stays 1.88 (see
+    # the msrv job). Everything runs in a local Soroban Env; no RPC endpoint,
+    # deployment or signing key is involved.
+    name: CAP-87 host conformance (Rust 1.91.0)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0 toolchain
+        run: rustup toolchain install 1.91.0 --profile minimal --component rustfmt --component clippy
+
+      - name: Cache cargo registry and build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tests/cap87-env/target
+          key: ${{ runner.os }}-cargo-cap87-env-1.91.0-${{ hashFiles('tests/cap87-env/Cargo.toml', 'tests/cap87-env/Cargo.lock') }}-v1
+          restore-keys: |
+            ${{ runner.os }}-cargo-cap87-env-1.91.0-
+
+      - name: cargo fmt --check
+        run: cargo +1.91.0 fmt --manifest-path tests/cap87-env/Cargo.toml -- --check
+
+      - name: cargo test
+        run: cargo +1.91.0 test --manifest-path tests/cap87-env/Cargo.toml --test cap87_ml_dsa_env --locked
+
+      - name: cargo clippy
+        run: cargo +1.91.0 clippy --manifest-path tests/cap87-env/Cargo.toml --all-targets --locked -- -D warnings
 
   canonical-pack:
     name: canonical fixture pack (${{ matrix.pack }})

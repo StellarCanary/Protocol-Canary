@@ -6,6 +6,23 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- Soroban invocation arguments of kind `address` accept CAP-84 muxed contract
+  strkeys (`W...`), encoded as `ScAddress::MuxedContract` (#850).
+- RPC fixtures can use `method = "get-transactions"`, including `startLedger`
+  and `pagination` in `[request]`. `canary-rpc` library: adds
+  `RpcMethod::GetTransactions` and the required trait method
+  `RpcClient::get_transactions_raw`, which other implementations of
+  `RpcClient` must provide (#854).
+- CI runs the standalone CAP-87 host conformance harness (`tests/cap87-env`)
+  on Rust 1.91.0, and its negative cases now require exactly
+  `Error(Crypto, InvalidInput)` (#852, #853).
+- `canary-config` library: `EnvOverrides` and `resolve_settings_with_env`
+  resolve `network`, `rpc_url` and `fixtures_dir` as CLI > environment >
+  `.stellar-canary.toml` > defaults, reading `STELLAR_CANARY_NETWORK`,
+  `STELLAR_CANARY_RPC_URL` and `STELLAR_CANARY_FIXTURES_DIR` and treating an
+  empty value as unset (#904). `resolve_settings` is unchanged, and the
+  `stellar-canary` commands do not read these variables yet.
+- `canary-core` library: `CanaryError` implements `PartialEq` and `Eq` (#901).
 - Global `--no-color` flag — accepted before or after any subcommand —
   and support for a non-empty `NO_COLOR` environment variable, in the
   `canary-cli` terminal reports and error printing (#925). Machine-readable
@@ -18,6 +35,14 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A JSON report that repeats a `(surface, id)` identity inside `skipped`, or
+  lists one fixture in both `results` and `skipped`, is now rejected when it
+  is read back; only duplicates inside `results` were (#897).
+- Threads of one process that cache the same result at the same time no longer
+  share a temporary file, which could fail the write or corrupt the entry
+  (#898).
+- The reported cache size no longer includes symbolic links found in the
+  cache directory (#899).
 - `stellar-canary check --rpc-timeout` now bounds the initial
   `getNetwork` network-identity probe as well as fixture execution; the
   probe previously kept the RPC client's hardcoded 10-second default

@@ -58,7 +58,7 @@ mapping is mechanical and listed so nothing is inferred:
 | `get-ledger-entries` | `getLedgerEntries` | `keys` (required, array of base64 `LedgerKey` strings, at most 200), `xdrFormat` | `latestLedger` number, `entries` array of `key`, `xdr`, `lastModifiedLedgerSeq`, `liveUntilLedgerSeq` | specified, no fixture until a request is verified |
 | `get-transaction` | `getTransaction` | `hash` (required, 64 lowercase hex), `xdrFormat` | `status` (`SUCCESS`, `NOT_FOUND`, `FAILED`), `txHash`, `latestLedger`, `latestLedgerCloseTime`, `oldestLedger`, `oldestLedgerCloseTime`, plus optional fields present only for `SUCCESS` or `FAILED` | specified, same condition |
 | `get-ledgers` | `getLedgers` | `startLedger` (number), `pagination` (`cursor`, `limit` 1 to 200), `xdrFormat` | `ledgers` array, `latestLedger`, `latestLedgerCloseTime`, `oldestLedger`, `oldestLedgerCloseTime`, `cursor` | specified, same condition |
-| `get-transactions` | `getTransactions` | `startLedger`, `pagination`, `xdrFormat` | `transactions` array, `latestLedger`, `latestLedgerCloseTimestamp`, `oldestLedger`, `oldestLedgerCloseTimestamp`, `cursor` | specified, same condition |
+| `get-transactions` | `getTransactions` | `startLedger`, `pagination`, `xdrFormat` | `transactions` array, `latestLedger`, `latestLedgerCloseTimestamp`, `oldestLedger`, `oldestLedgerCloseTimestamp`, `cursor` | supported; no shipped fixture until a request is verified |
 | `get-events` | `getEvents` | `startLedger`, `endLedger`, `filters` (at most 5), `pagination` (`limit` 1 to 10000), `xdrFormat` | `latestLedger`, `oldestLedger`, `latestLedgerCloseTime`, `oldestLedgerCloseTime`, `events`, `cursor` | specified, same condition |
 
 Corrections to earlier planning documents: the method that reports the node's

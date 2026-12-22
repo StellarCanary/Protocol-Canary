@@ -5,10 +5,9 @@
 //! loaded, so a bad request is an invalid fixture, never a runtime surprise.
 //! Values are data: they are validated and copied, never evaluated.
 //!
-//! The method set here is the closed CA-01 table. It is wider than what the
-//! engine can execute today ([`crate::RpcMethod`]); validating a request for
-//! a method the engine does not run yet lets a fixture author find a bad
-//! request before the method is wired up.
+//! The method set here is the closed CA-01 table, and the engine can execute
+//! every method in it ([`crate::RpcMethod`]). A method added to only one of
+//! the two is a bug.
 
 use serde_json::{Map, Value};
 
@@ -457,6 +456,32 @@ mod tests {
     fn xdr_format_json_is_refused() {
         assert!(run("get-ledgers", "xdrFormat = \"base64\"").is_ok());
         assert!(run("get-ledgers", "xdrFormat = \"json\"").is_err());
+    }
+
+    /// Every method the CA-01 table accepts must also be executable, and the
+    /// unsupported-method diagnostic must name each of them.
+    #[test]
+    fn the_runner_supports_every_method_in_the_table() {
+        let diagnostic = "not-a-method".parse::<crate::RpcMethod>().unwrap_err();
+        for method in [
+            "get-network",
+            "get-latest-ledger",
+            "get-health",
+            "get-version-info",
+            "get-fee-stats",
+            "get-ledger-entries",
+            "get-transaction",
+            "get-ledgers",
+            "get-transactions",
+            "get-events",
+        ] {
+            assert!(is_known_method(method), "{method}");
+            assert!(method.parse::<crate::RpcMethod>().is_ok(), "{method}");
+            assert!(
+                diagnostic.contains(&format!("\"{method}\"")),
+                "{method}: {diagnostic}"
+            );
+        }
     }
 
     #[test]

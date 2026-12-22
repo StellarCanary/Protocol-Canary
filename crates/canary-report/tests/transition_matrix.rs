@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use canary_report::diff::{compare_json, CompareOptions, Ineligible, Side, MAX_REPORT_BYTES};
+use canary_report::json::JsonReportError;
 use serde_json::{json, Value};
 
 const CONTRACT: &str = include_str!("../../../docs/contracts/cf-05-report-comparison.md");
@@ -1026,9 +1027,11 @@ fn a_duplicate_identity_is_rejected_before_comparison() {
     assert!(
         matches!(
             err,
-            Ineligible::DuplicateIdentity {
+            // The pair lists one fixture as both a result and a skip, which
+            // the parser refuses, so the comparison never sees it.
+            Ineligible::InvalidReport {
                 side: Side::Baseline,
-                ..
+                source: JsonReportError::DuplicateResultIdentity { .. },
             }
         ),
         "{err}"

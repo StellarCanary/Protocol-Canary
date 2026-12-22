@@ -5,13 +5,13 @@
     "warningsAreFailures": false
   },
   "expectedError": {
-    "variant": "DuplicateIdentity",
+    "variant": "InvalidReport",
     "side": "baseline",
     "contains": [
       "baseline",
       "xdr",
       "\"dup\"",
-      "more than once"
+      "duplicate result identity"
     ]
   }
 }

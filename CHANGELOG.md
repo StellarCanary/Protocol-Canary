@@ -18,6 +18,14 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- A JSON report that repeats a `(surface, id)` identity inside `skipped`, or
+  lists one fixture in both `results` and `skipped`, is now rejected when it
+  is read back; only duplicates inside `results` were (#897).
+- Threads of one process that cache the same result at the same time no longer
+  share a temporary file, which could fail the write or corrupt the entry
+  (#898).
+- The reported cache size no longer includes symbolic links found in the
+  cache directory (#899).
 - `stellar-canary check --rpc-timeout` now bounds the initial
   `getNetwork` network-identity probe as well as fixture execution; the
   probe previously kept the RPC client's hardcoded 10-second default

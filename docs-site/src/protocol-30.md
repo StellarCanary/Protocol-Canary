@@ -17,8 +17,8 @@ Protocol 30
 
 | CAP | Surface | Offline/local conformance |
 |---|---|---|
-| [CAP-0084](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0084.md) | XDR | Protocol 30 XDR fixtures round-trip `ScVal::Address` values using the muxed account and muxed contract address cases, including zero and `u64::MAX` muxed ids. `canary-xdr` encoder tests also pin the canonical base64 bytes for both address arms. |
-| [CAP-0087](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0087.md) | Soroban host functions (local `Env`) | The standalone `tests/cap87-env` crate exercises `ml_dsa_44_verify`, `ml_dsa_65_verify`, and `ml_dsa_87_verify` in a local Soroban `Env` with `soroban-sdk = "=30.0.0"`. It covers valid empty/ordinary/maximum-length contexts and empty messages, and rejects wrong messages, wrong contexts, wrong public keys, corrupted signatures, and contexts over 255 bytes. The Soroban builder tests also encode ML-DSA public keys, messages, signatures, and contexts as XDR byte arguments. |
+| [CAP-0084](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0084.md) | XDR | Protocol 30 XDR fixtures round-trip `ScVal::Address` values using the muxed account and muxed contract address cases, including zero and `u64::MAX` muxed ids. `canary-xdr` encoder tests also pin the canonical base64 bytes for both address arms. The Soroban invocation builder accepts `M...` and `W...` strkeys as `address` arguments, and its tests decode the built envelope to check the muxed id and contract id. |
+| [CAP-0087](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0087.md) | Soroban host functions (local `Env`) | The standalone `tests/cap87-env` crate exercises `ml_dsa_44_verify`, `ml_dsa_65_verify`, and `ml_dsa_87_verify` in a local Soroban `Env` with `soroban-sdk = "=30.0.0"`. It covers valid empty/ordinary/maximum-length contexts and empty messages, and rejects wrong messages, wrong contexts, wrong public keys, corrupted signatures, and contexts over 255 bytes, each with exactly `Error(Crypto, InvalidInput)` as in the `soroban-sdk` v30.0.0 reference tests (`soroban-sdk/src/tests/crypto_ml_dsa.rs`). The Soroban builder tests also encode ML-DSA public keys, messages, signatures, and contexts as XDR byte arguments. |
 | [CAP-0088](https://github.com/stellar/stellar-protocol/blob/master/core/cap-0088.md) | XDR | Protocol 30 XDR fixtures round-trip `TimePointMs` endpoint values and `StellarValue` entries using the `SignedMs` and `EmptyTxSetMs` extensions, including millisecond values ending in `999`. `canary-xdr` ledger tests also cover these variants inside `LedgerHeader` and `LedgerCloseMeta`, including the JSON millisecond representation. |
 
 The Protocol 30 fixture pack contains 11 XDR fixtures and one RPC fixture
@@ -53,13 +53,14 @@ Focused repository checks for the same surfaces:
 ```bash
 cargo test -p canary-xdr --test ledger_roundtrip --locked
 cargo test -p canary-soroban --test builder --locked
-cargo test --manifest-path tests/cap87-env/Cargo.toml
+cargo test --manifest-path tests/cap87-env/Cargo.toml --locked
 ```
 
 `tests/cap87-env` is a standalone crate outside the root workspace because
 `soroban-sdk = "=30.0.0"` requires Rust 1.91 while the Protocol Canary
 workspace preserves MSRV 1.88. It runs a local host `Env` only and needs no
-network.
+network. The `cap87-env` job in `.github/workflows/ci.yml` runs its fmt, test
+and Clippy checks on every pull request and push to `main`.
 
 ## Live simulation boundaries
 

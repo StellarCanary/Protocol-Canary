@@ -185,7 +185,7 @@ pub fn extract_archive_with_limits<R: Read>(
     limits: &ArchiveLimits,
 ) -> Result<ExtractionSummary, ArchiveSafetyError> {
     // Verify destination directory
-    let mut created_dest = false;
+    let mut created_dest_root: Option<PathBuf> = None;
     match std::fs::symlink_metadata(dest) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -202,11 +202,12 @@ pub fn extract_archive_with_limits<R: Read>(
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let root_to_clean = highest_missing_ancestor(dest);
             std::fs::create_dir_all(dest).map_err(|e| ArchiveSafetyError::Io {
                 path: dest.to_path_buf(),
                 source: e,
             })?;
-            created_dest = true;
+            created_dest_root = root_to_clean;
         }
         Err(e) => {
             return Err(ArchiveSafetyError::Io {
@@ -225,8 +226,8 @@ pub fn extract_archive_with_limits<R: Read>(
     let result = perform_extraction(reader, dest, limits);
     if result.is_err() {
         // Safe failure behavior: leave no partially extracted output behind.
-        if created_dest {
-            let _ = std::fs::remove_dir_all(dest);
+        if let Some(ref root) = created_dest_root {
+            let _ = std::fs::remove_dir_all(root);
         } else if let Ok(entries) = std::fs::read_dir(dest) {
             for entry in entries.flatten() {
                 if preexisting.contains(&entry.file_name()) {
@@ -266,16 +267,33 @@ fn reject_destination_symlinks(dest: &Path, relative: &str) -> Result<(), Archiv
     Ok(())
 }
 
-fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
-    let mut to_chmod = Vec::new();
-    let mut cur = Some(dir);
+fn highest_missing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut highest = None;
+    let mut cur = Some(path);
     while let Some(p) = cur {
-        if p.as_os_str().is_empty() || p.exists() {
+        if p.as_os_str().is_empty() || std::fs::symlink_metadata(p).is_ok() {
             break;
         }
-        to_chmod.push(p.to_path_buf());
+        highest = Some(p.to_path_buf());
         cur = p.parent();
     }
+    highest
+}
+
+fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
+    #[cfg(unix)]
+    let to_chmod = {
+        let mut dirs = Vec::new();
+        let mut cur = Some(dir);
+        while let Some(p) = cur {
+            if p.as_os_str().is_empty() || std::fs::symlink_metadata(p).is_ok() {
+                break;
+            }
+            dirs.push(p.to_path_buf());
+            cur = p.parent();
+        }
+        dirs
+    };
     std::fs::create_dir_all(dir).map_err(|e| ArchiveSafetyError::Io {
         path: dir.to_path_buf(),
         source: e,
@@ -284,7 +302,12 @@ fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
     {
         use std::os::unix::fs::PermissionsExt;
         for created in to_chmod {
-            let _ = std::fs::set_permissions(&created, std::fs::Permissions::from_mode(0o755));
+            std::fs::set_permissions(&created, std::fs::Permissions::from_mode(0o755)).map_err(
+                |e| ArchiveSafetyError::Io {
+                    path: created,
+                    source: e,
+                },
+            )?;
         }
     }
     Ok(())
@@ -509,7 +532,7 @@ fn perform_extraction<R: Read>(
 
         let file_path = dest.join(normalized);
         if let Some(parent) = file_path.parent() {
-            if !parent.exists() {
+            if std::fs::symlink_metadata(parent).is_err() {
                 create_dir_normalized(parent)?;
             }
         }
@@ -531,7 +554,7 @@ fn perform_extraction<R: Read>(
                 Ok(n) => n,
                 Err(e) => return Err(map_io_error(e)),
             };
-            file_bytes += n as u64;
+            file_bytes = file_bytes.saturating_add(n as u64);
             if file_bytes > limits.max_file_bytes {
                 return Err(ArchiveSafetyError::FileSizeLimitExceeded {
                     path: path_str.to_string(),
@@ -539,7 +562,7 @@ fn perform_extraction<R: Read>(
                     limit: limits.max_file_bytes,
                 });
             }
-            total_uncompressed_bytes += n as u64;
+            total_uncompressed_bytes = total_uncompressed_bytes.saturating_add(n as u64);
             if total_uncompressed_bytes > limits.max_total_bytes {
                 return Err(ArchiveSafetyError::TotalSizeLimitExceeded {
                     bytes: total_uncompressed_bytes,

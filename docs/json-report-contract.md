@@ -104,7 +104,7 @@ a compatibility failure.
 | `results[].details` | string \| absent | only when there is something to say | Present for failures/errors (and some passes); a multi-line explanation. Absent, not `null`, when there is nothing further to add. |
 | `results[].durationMs` | integer | yes | Wall-clock time for that one fixture. |
 | `skipped` | array | only when non-empty | Fixtures the planner decided not to run, and why. Omitted entirely (not `[]`) when there are none. |
-| `skipped[].fixtureId` | string | yes | |
+| `skipped[].fixtureId` | string | yes | Unique per `surface` across `results` and `skipped`: a report that repeats an identity is rejected when it is read back. |
 | `skipped[].surface` | string | yes | |
 | `skipped[].reason` | string | yes | Human-readable, e.g. `"fixture targets protocol 27, this run targets protocol 28"` or `"rpc checks are disabled in configuration"`. |
 | `skipped[].code` | string | yes (absent only in reports written before the field existed) | The stable machine-readable skip reason, so CI summaries can group skips without parsing prose: `"UNSUPPORTED_PROTOCOL"`, `"SURFACE_DISABLED"`, `"MISSING_CAPABILITY"`, `"OFFLINE"` (a network fixture skipped by `check --offline`), or `"UNKNOWN"` when the reason is not recognized. `"NETWORK_MISMATCH"` is reserved for a network-identity skip and is not emitted by the planner yet. An absent or unrecognized value reads back as `"UNKNOWN"` — never an empty string — and consumers must ignore codes they do not know. Added without a `schemaVersion` change because it is optional and additive. |

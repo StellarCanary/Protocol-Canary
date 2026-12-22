@@ -1157,6 +1157,52 @@ fn failed_extraction_into_new_destination_removes_created_dest_dir() {
 }
 
 #[test]
+fn failed_extraction_into_nested_new_destination_removes_all_created_ancestors() {
+    let sandbox = TestSandbox::new("nested-new-dest-cleanup");
+    let created_parent = sandbox.dir.join("new_parent");
+    let nested_dest = created_parent.join("nested_dest");
+    assert!(!created_parent.exists());
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("ok.txt", b"written")
+        .symlink("bad", "/etc/passwd")
+        .build();
+
+    assert!(extract_archive(archive.as_slice(), &nested_dest).is_err());
+    assert!(
+        !nested_dest.exists(),
+        "nested newly created destination directory should be removed after failed extraction"
+    );
+    assert!(
+        !created_parent.exists(),
+        "newly created parent ancestor directory should also be removed after failed extraction"
+    );
+    sandbox.assert_nothing_written_outside();
+}
+
+#[test]
+fn failed_extraction_into_preexisting_empty_dest_preserves_dest_dir() {
+    let sandbox = TestSandbox::new("preexisting-empty-dest");
+    assert!(sandbox.dest.is_dir());
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("ok.txt", b"written")
+        .symlink("bad", "/etc/passwd")
+        .build();
+
+    assert!(extract_archive(archive.as_slice(), &sandbox.dest).is_err());
+    assert!(
+        sandbox.dest.is_dir(),
+        "pre-existing destination directory should be preserved on failed extraction"
+    );
+    assert_eq!(
+        std::fs::read_dir(&sandbox.dest).unwrap().count(),
+        0,
+        "partially extracted files inside pre-existing destination should be removed"
+    );
+}
+
+#[test]
 fn total_byte_limit_checked_before_creating_next_output_file() {
     let sandbox = TestSandbox::new("total-limit-before-create");
     let archive = ArchiveFixtureBuilder::new()

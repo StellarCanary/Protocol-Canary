@@ -185,7 +185,7 @@ pub fn extract_archive_with_limits<R: Read>(
     limits: &ArchiveLimits,
 ) -> Result<ExtractionSummary, ArchiveSafetyError> {
     // Verify destination directory
-    let mut created_dest = false;
+    let mut created_dest_root: Option<PathBuf> = None;
     match std::fs::symlink_metadata(dest) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -202,11 +202,12 @@ pub fn extract_archive_with_limits<R: Read>(
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let root_to_clean = highest_missing_ancestor(dest);
             std::fs::create_dir_all(dest).map_err(|e| ArchiveSafetyError::Io {
                 path: dest.to_path_buf(),
                 source: e,
             })?;
-            created_dest = true;
+            created_dest_root = root_to_clean;
         }
         Err(e) => {
             return Err(ArchiveSafetyError::Io {
@@ -225,8 +226,8 @@ pub fn extract_archive_with_limits<R: Read>(
     let result = perform_extraction(reader, dest, limits);
     if result.is_err() {
         // Safe failure behavior: leave no partially extracted output behind.
-        if created_dest {
-            let _ = std::fs::remove_dir_all(dest);
+        if let Some(ref root) = created_dest_root {
+            let _ = std::fs::remove_dir_all(root);
         } else if let Ok(entries) = std::fs::read_dir(dest) {
             for entry in entries.flatten() {
                 if preexisting.contains(&entry.file_name()) {
@@ -264,6 +265,19 @@ fn reject_destination_symlinks(dest: &Path, relative: &str) -> Result<(), Archiv
         }
     }
     Ok(())
+}
+
+fn highest_missing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut highest = None;
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || std::fs::symlink_metadata(p).is_ok() {
+            break;
+        }
+        highest = Some(p.to_path_buf());
+        cur = p.parent();
+    }
+    highest
 }
 
 fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {

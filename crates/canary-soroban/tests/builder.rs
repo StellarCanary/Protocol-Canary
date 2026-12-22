@@ -15,14 +15,14 @@ use canary_soroban::{
 };
 use stellar_strkey::{
     ed25519::{MuxedAccount as StrkeyMuxedAccount, PublicKey as StrkeyPublicKey},
-    Contract as StrkeyContract,
+    Contract as StrkeyContract, MuxedContract as StrkeyMuxedContract,
 };
 use stellar_xdr::{
     AccountId, BumpSequenceOp, ContractExecutable, ContractId, ContractIdPreimage,
     ContractIdPreimageFromAddress, Duration, Hash, HostFunction, Int128Parts, Int256Parts, Limits,
-    MuxedEd25519Account, Operation, OperationBody, PublicKey, ReadXdr, ScAddress, ScBytes, ScMap,
-    ScMapEntry, ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope, UInt128Parts,
-    UInt256Parts, Uint256,
+    MuxedContract, MuxedEd25519Account, Operation, OperationBody, PublicKey, ReadXdr, ScAddress,
+    ScBytes, ScMap, ScMapEntry, ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope,
+    UInt128Parts, UInt256Parts, Uint256,
 };
 
 /// A well-formed but arbitrary account/contract pair (all-zero payload bytes)
@@ -669,6 +669,108 @@ fn rejects_a_g_address_with_a_bad_checksum() {
     address.push(if last == 'A' { 'B' } else { 'A' });
     let message = conversion_message(build_err(vec![ScValInput::Address(address)]));
     assert!(message.contains("not a valid address"), "{message}");
+}
+
+/// Distinct bytes, so a reordered or truncated contract ID cannot compare equal.
+fn distinct_contract_id() -> [u8; 32] {
+    std::array::from_fn(|index| index as u8 + 1)
+}
+
+fn muxed_contract_strkey(contract_id: [u8; 32], id: u64) -> String {
+    StrkeyMuxedContract { contract_id, id }
+        .to_string()
+        .to_string()
+}
+
+#[test]
+fn encodes_a_muxed_contract_address_across_the_id_range() {
+    let contract_id = distinct_contract_id();
+    for id in [0, 42, u64::MAX] {
+        let address = muxed_contract_strkey(contract_id, id);
+        assert!(address.starts_with('W'), "{address}");
+        assert_eq!(
+            encode(vec![ScValInput::Address(address)]),
+            vec![ScVal::Address(ScAddress::MuxedContract(MuxedContract {
+                id,
+                contract_id: ContractId(Hash(contract_id)),
+            }))],
+            "muxed id {id}"
+        );
+    }
+}
+
+#[test]
+fn encodes_a_muxed_contract_address_inside_vec_and_map() {
+    let contract_id = distinct_contract_id();
+    let input = ScValInput::Address(muxed_contract_strkey(contract_id, 7));
+    let expected = ScVal::Address(ScAddress::MuxedContract(MuxedContract {
+        id: 7,
+        contract_id: ContractId(Hash(contract_id)),
+    }));
+    let values = encode(vec![
+        ScValInput::Vec(vec![input.clone()]),
+        ScValInput::Map(vec![(input, ScValInput::U32(1))]),
+    ]);
+    assert_eq!(
+        values,
+        vec![
+            ScVal::Vec(Some(ScVec(vec![expected.clone()].try_into().unwrap()))),
+            ScVal::Map(Some(ScMap(
+                vec![ScMapEntry {
+                    key: expected,
+                    val: ScVal::U32(1),
+                }]
+                .try_into()
+                .unwrap()
+            ))),
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_w_address_with_a_bad_checksum() {
+    let valid = muxed_contract_strkey(distinct_contract_id(), 42);
+    // Corrupt a character in the middle of the payload: the string stays
+    // well-formed base32 of the right length, so only the checksum is wrong.
+    let mut corrupted = valid.into_bytes();
+    corrupted[20] = if corrupted[20] == b'A' { b'B' } else { b'A' };
+    let corrupted = String::from_utf8(corrupted).unwrap();
+    let message = conversion_message(build_err(vec![ScValInput::Address(corrupted)]));
+    assert!(message.contains("not a valid address"), "{message}");
+}
+
+#[test]
+fn rejects_malformed_w_addresses() {
+    let valid = muxed_contract_strkey(distinct_contract_id(), 42);
+    let contract = contract_strkey(9);
+    for bad in [
+        "W".to_string(),
+        "WABC".to_string(),
+        valid[..valid.len() - 1].to_string(),
+        format!("{valid}A"),
+        valid.to_lowercase(),
+        format!(" {valid}"),
+        // Not base32.
+        format!("{}1", &valid[..valid.len() - 1]),
+        // A contract strkey relabelled as a muxed contract.
+        format!("W{}", &contract[1..]),
+    ] {
+        let message = conversion_message(build_err(vec![ScValInput::Address(bad.clone())]));
+        assert!(
+            message.contains("not a valid address"),
+            "{bad:?}: {message}"
+        );
+    }
+}
+
+/// A seed is recognised by its prefix before any strkey decoding, so the
+/// `W...` support must not change how one is reported.
+#[test]
+fn address_diagnostics_name_w_addresses_without_echoing_a_seed() {
+    let seed = format!("S{}", "B".repeat(68));
+    let message = conversion_message(build_err(vec![ScValInput::Address(seed.clone())]));
+    assert!(!message.contains(&seed), "the seed must not be echoed");
+    assert!(message.contains("W... muxed contract"), "{message}");
 }
 
 #[test]

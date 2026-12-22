@@ -98,6 +98,7 @@ pub enum RpcMethod {
     GetEvents,
     GetLedgers,
     GetTransaction,
+    GetTransactions,
     GetLedgerEntries,
 }
 
@@ -114,11 +115,13 @@ impl std::str::FromStr for RpcMethod {
             "get-events" => Ok(RpcMethod::GetEvents),
             "get-ledgers" => Ok(RpcMethod::GetLedgers),
             "get-transaction" => Ok(RpcMethod::GetTransaction),
+            "get-transactions" => Ok(RpcMethod::GetTransactions),
             "get-ledger-entries" => Ok(RpcMethod::GetLedgerEntries),
             other => Err(format!(
                 "unsupported rpc method {other:?}: supported methods are: \"get-network\", \
                  \"get-latest-ledger\", \"get-health\", \"get-version-info\", \"get-fee-stats\", \
-                 \"get-events\", \"get-ledgers\", \"get-ledger-entries\", \"get-transaction\""
+                 \"get-events\", \"get-ledgers\", \"get-ledger-entries\", \"get-transaction\", \
+                 \"get-transactions\""
             )),
         }
     }
@@ -634,8 +637,8 @@ impl RpcFixture {
             .get("method")
             .and_then(toml::Value::as_str)
             .ok_or_else(|| invalid("missing required string field \"method\"".to_string()))?;
-        // A bad `[request]` is reported even for a method the engine does
-        // not run yet, so the author sees it before the method is wired up.
+        // An unknown method skips request validation, so the error below
+        // names the unsupported method rather than its parameters.
         let request = if crate::request::is_known_method(method_name) {
             crate::request::validate_request(method_name, table.get("request")).map_err(invalid)?
         } else {
@@ -1031,6 +1034,11 @@ impl<C: RpcClient + Sync> RpcRunner for DefaultRpcRunner<C> {
             RpcMethod::GetTransaction => {
                 self.client
                     .get_transaction_raw(request_params(fixture))
+                    .await
+            }
+            RpcMethod::GetTransactions => {
+                self.client
+                    .get_transactions_raw(request_params(fixture))
                     .await
             }
             RpcMethod::GetLedgerEntries => {

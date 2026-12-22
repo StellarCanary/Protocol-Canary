@@ -10,10 +10,10 @@ use stellar_xdr::{
     AccountId, BytesM, ContractExecutable, ContractId, ContractIdPreimage,
     ContractIdPreimageFromAddress, CreateContractArgsV2, Duration, Hash, HostFunction, Int128Parts,
     Int256Parts, InvokeContractArgs, InvokeHostFunctionOp, Limits, Memo, MuxedAccount,
-    MuxedEd25519Account, Operation, OperationBody, Preconditions, PublicKey, ScAddress, ScBytes,
-    ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec, SequenceNumber, TimePoint, Transaction,
-    TransactionEnvelope, TransactionExt, TransactionV1Envelope, UInt128Parts, UInt256Parts,
-    Uint256, VecM, WriteXdr,
+    MuxedContract, MuxedEd25519Account, Operation, OperationBody, Preconditions, PublicKey,
+    ScAddress, ScBytes, ScMap, ScMapEntry, ScString, ScSymbol, ScVal, ScVec, SequenceNumber,
+    TimePoint, Transaction, TransactionEnvelope, TransactionExt, TransactionV1Envelope,
+    UInt128Parts, UInt256Parts, Uint256, VecM, WriteXdr,
 };
 
 /// Deepest nesting of `Vec`/`Map` containers an argument may have.
@@ -109,7 +109,8 @@ pub enum BuilderError {
 
     /// A `Bytes` or `Address` argument could not be converted: malformed
     /// hex or base64, or a string that is not a `G...` account, `C...`
-    /// contract, or `M...` muxed account address (including a bad strkey checksum).
+    /// contract, `M...` muxed account, or `W...` muxed contract address
+    /// (including a bad strkey checksum).
     #[error("argument conversion error ({kind}): {reason}")]
     ArgumentConversionError { kind: &'static str, reason: String },
 
@@ -180,9 +181,10 @@ pub enum ScValInput {
     /// a string such as `abcd`, which is valid in both alphabets.
     Bytes(String),
     /// Maps to the XDR [`ScVal::Address`] variant. A `G...` account strkey
-    /// becomes an account address, a `C...` strkey a contract address, and
-    /// an `M...` strkey a muxed account address. Secret seeds and other
-    /// strkey kinds are rejected.
+    /// becomes an account address, a `C...` strkey a contract address, an
+    /// `M...` strkey a muxed account address, and a `W...` strkey a CAP-84
+    /// muxed contract address. Secret seeds and other strkey kinds are
+    /// rejected.
     Address(String),
     /// Maps to the XDR [`ScVal::Vec`] variant. Nesting is limited to
     /// [`MAX_ARG_DEPTH`] levels.
@@ -545,7 +547,7 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
     if value.starts_with('S') {
         return Err(conversion_error(
             "address",
-            "a secret seed is not an address; expected a G... account, C... contract, or M... muxed account address (value not shown)",
+            "a secret seed is not an address; expected a G... account, C... contract, M... muxed account, or W... muxed contract address (value not shown)",
         ));
     }
     match Strkey::from_string(value) {
@@ -559,10 +561,14 @@ fn parse_address(value: &str) -> Result<ScAddress, BuilderError> {
                 ed25519: Uint256(muxed.ed25519),
             }))
         }
+        Ok(Strkey::MuxedContract(muxed)) => Ok(ScAddress::MuxedContract(MuxedContract {
+            id: muxed.id,
+            contract_id: ContractId(Hash(muxed.contract_id)),
+        })),
         Ok(_) => Err(conversion_error(
             "address",
             format!(
-                "{value:?} is not a G... account, C... contract, or M... muxed account address"
+                "{value:?} is not a G... account, C... contract, M... muxed account, or W... muxed contract address"
             ),
         )),
         Err(error) => Err(conversion_error(

@@ -418,6 +418,15 @@ pub trait RpcClient {
         limit: Option<u32>,
     ) -> impl std::future::Future<Output = Result<GetTransactionsResponse, RpcError>> + Send;
 
+    /// `getTransactions`'s JSON `result` object exactly as the endpoint
+    /// returned it, for the request parameters in `params`. See
+    /// [`RpcClient::get_network_raw`]: the runner asserts on the raw object
+    /// so a field the typed model does not name stays assertable.
+    fn get_transactions_raw(
+        &self,
+        params: serde_json::Value,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, RpcError>> + Send;
+
     /// Fetches a transaction by its 64-character lowercase hexadecimal hash.
     fn get_transaction(
         &self,
@@ -1587,6 +1596,13 @@ impl RpcClient for HttpRpcClient {
             get_transactions_params(start_ledger, cursor, limit)?,
         )
         .await
+    }
+
+    async fn get_transactions_raw(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        self.call_object("getTransactions", params).await
     }
 
     async fn get_transaction(&self, hash: &str) -> Result<GetTransactionResponse, RpcError> {

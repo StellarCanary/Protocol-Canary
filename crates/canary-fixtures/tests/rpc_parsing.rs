@@ -134,6 +134,46 @@ limit = 5
 }
 
 #[test]
+fn get_transactions_parses_and_keeps_its_pagination_params() {
+    let fixture = parse_rpc(&format!(
+        "method = \"get-transactions\"
+
+[request]
+startLedger = 100
+
+[request.pagination]
+cursor = \"101-1\"
+limit = 5
+{ASSERT_EXISTS}"
+    ))
+    .unwrap();
+    assert_eq!(fixture.method, RpcMethod::GetTransactions);
+    assert_eq!(
+        serde_json::Value::Object(fixture.request.expect("the [request] table is kept")),
+        serde_json::json!({
+            "startLedger": 100,
+            "pagination": { "cursor": "101-1", "limit": 5 }
+        })
+    );
+}
+
+#[test]
+fn get_transactions_rejects_invalid_request_params() {
+    for (request, needle) in [
+        ("startLedger = 0", "startLedger"),
+        ("hash = \"abc\"", "hash"),
+        ("pagination = { limit = 0 }", "limit"),
+        ("pagination = { limit = 51 }", "limit"),
+        ("pagination = { cursor = \"\" }", "cursor"),
+    ] {
+        let reason = invalid_reason(&format!(
+            "method = \"get-transactions\"\n\n[request]\n{request}\n{ASSERT_EXISTS}"
+        ));
+        assert_mentions(&reason, &[needle]);
+    }
+}
+
+#[test]
 fn an_all_optional_method_parses_with_or_without_a_request_table() {
     let without = parse_rpc(&format!(
         "method = \"get-events\"

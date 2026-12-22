@@ -1,6 +1,17 @@
-//! Mock-server integration tests for `HttpRpcClient::get_transactions`.
+//! Mock-server integration tests for `getTransactions`: the typed
+//! `HttpRpcClient::get_transactions` call, and fixtures run end to end
+//! through [`DefaultRpcRunner`].
 
-use canary_rpc::{HttpRpcClient, RpcClient, RpcError};
+use std::path::Path;
+
+use canary_core::{
+    CacheStore, CompatibilityResult, ExecutionContext, FixtureStore, GitContext, NetworkContext,
+    NetworkName, ProjectContext, ProjectType, ProtocolVersion, RunOptions, Status,
+};
+use canary_fixtures::parse_fixture_str;
+use canary_rpc::{
+    DefaultRpcRunner, HttpRpcClient, RpcClient, RpcError, RpcFixture, RpcMethod, RpcRunner,
+};
 use serde_json::json;
 use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -139,4 +150,202 @@ async fn get_transactions_rejects_missing_required_fields_and_maps_json_rpc_erro
         .await
         .expect_err("method not found must map to MethodNotAvailable");
     assert!(matches!(rpc_err, RpcError::MethodNotAvailable { .. }));
+}
+
+fn context() -> ExecutionContext {
+    ExecutionContext {
+        protocol: ProtocolVersion(28),
+        project: ProjectContext {
+            root: ".".into(),
+            name: "test".into(),
+            project_type: ProjectType::Unknown,
+            capabilities: vec![],
+        },
+        network: NetworkContext {
+            name: NetworkName::Testnet,
+            rpc_url: "https://example.invalid".into(),
+            passphrase: "Test SDF Network ; September 2015".into(),
+            observed_protocol: None,
+        },
+        fixtures: FixtureStore::default(),
+        git: GitContext::default(),
+        cache: CacheStore::new(
+            std::env::temp_dir().join("canary-rpc-get-transactions-tests-cache"),
+        ),
+        options: RunOptions::default(),
+    }
+}
+
+/// A `get-transactions` fixture requesting one bounded page, with `asserts`
+/// as its `[[assert]]` tables.
+fn paged_fixture(asserts: &str) -> RpcFixture {
+    let loaded = parse_fixture_str(
+        &format!(
+            r#"
+            id = "p28-rpc-transactions"
+            protocol = 28
+            surface = "rpc"
+            category = "transactions"
+            description = "getTransactions check"
+            method = "get-transactions"
+
+            [request]
+            startLedger = 100
+
+            [request.pagination]
+            cursor = "101-1"
+            limit = 2
+            {asserts}
+            "#
+        ),
+        Path::new("get_transactions.toml"),
+    )
+    .expect("valid fixture header");
+    let fixture = RpcFixture::from_loaded(&loaded).expect("valid rpc fixture");
+    assert_eq!(fixture.method, RpcMethod::GetTransactions);
+    fixture
+}
+
+/// Runs a [`paged_fixture`] against a server that answers `response` only to
+/// the exact `getTransactions` request the fixture describes.
+async fn run_paged(asserts: &str, response: ResponseTemplate) -> CompatibilityResult {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransactions",
+            "params": {
+                "startLedger": 100,
+                "pagination": { "cursor": "101-1", "limit": 2 }
+            }
+        })))
+        .respond_with(response)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    DefaultRpcRunner::new(HttpRpcClient::new(server.uri()))
+        .run(&paged_fixture(asserts), &context())
+        .await
+        .expect("the runner reports failures in the result")
+}
+
+fn page() -> serde_json::Value {
+    json!({
+        "latestLedger": 150,
+        "latestLedgerCloseTimestamp": 1_700_000_000,
+        "oldestLedger": 1,
+        "oldestLedgerCloseTimestamp": 1_600_000_000,
+        "transactions": [
+            { "ledger": 101, "status": "SUCCESS" },
+            { "ledger": 102, "status": "FAILED" }
+        ],
+        "cursor": "102-1"
+    })
+}
+
+const NON_EMPTY_PAGE: &str = r#"
+[[assert]]
+kind = "field-length"
+field = "transactions"
+min_items = 1
+max_items = 2
+"#;
+
+#[tokio::test]
+async fn runner_sends_the_fixture_pagination_and_passes_matching_assertions() {
+    // `oldestLedgerCloseTimestamp` is not in the typed model, so asserting on
+    // it proves the runner checks the raw result.
+    let asserts = format!(
+        r#"{NON_EMPTY_PAGE}
+        [[assert]]
+        kind = "field-equals"
+        field = "cursor"
+        value = "102-1"
+
+        [[assert]]
+        kind = "field-equals"
+        field = "transactions[1].status"
+        value = "FAILED"
+
+        [[assert]]
+        kind = "field-type"
+        field = "oldestLedgerCloseTimestamp"
+        expected_type = "integer"
+        "#
+    );
+    let result = run_paged(&asserts, success_envelope(page())).await;
+    assert_eq!(result.status, Status::Pass, "{:?}", result.details);
+}
+
+#[tokio::test]
+async fn runner_fails_a_mismatched_field_and_names_it() {
+    let result = run_paged(
+        r#"
+        [[assert]]
+        kind = "field-equals"
+        field = "transactions[0].status"
+        value = "FAILED"
+        "#,
+        success_envelope(page()),
+    )
+    .await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("a failure has details");
+    assert!(details.contains("transactions[0].status"), "{details}");
+    assert!(details.contains("SUCCESS"), "{details}");
+}
+
+#[tokio::test]
+async fn runner_fails_an_empty_page_when_transactions_are_expected() {
+    let mut empty = page();
+    empty["transactions"] = json!([]);
+
+    let result = run_paged(NON_EMPTY_PAGE, success_envelope(empty.clone())).await;
+    assert_eq!(result.status, Status::Fail);
+    let details = result.details.expect("a failure has details");
+    assert!(details.contains("transactions"), "{details}");
+
+    // Indexing into the empty page is a failed assertion too, not a panic.
+    let result = run_paged(
+        "[[assert]]\nkind = \"field-exists\"\nfield = \"transactions[0].status\"\n",
+        success_envelope(empty),
+    )
+    .await;
+    assert_eq!(result.status, Status::Fail);
+}
+
+#[tokio::test]
+async fn runner_fails_missing_or_malformed_response_fields() {
+    let mut missing = page();
+    missing.as_object_mut().unwrap().remove("transactions");
+    let mut malformed = page();
+    malformed["transactions"] = json!("not an array");
+
+    for response in [missing, malformed] {
+        let result = run_paged(NON_EMPTY_PAGE, success_envelope(response)).await;
+        assert_eq!(result.status, Status::Fail);
+        let details = result.details.expect("a failure has details");
+        assert!(details.contains("transactions"), "{details}");
+    }
+}
+
+#[tokio::test]
+async fn runner_reports_an_unusable_response_as_an_error() {
+    let rpc_error = ResponseTemplate::new(200).set_body_json(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": { "code": -32602, "message": "invalid parameters" }
+    }));
+    for (response, needle) in [
+        (success_envelope(json!([])), "array"),
+        (rpc_error, "-32602"),
+    ] {
+        let result = run_paged(NON_EMPTY_PAGE, response).await;
+        assert_eq!(result.status, Status::Error);
+        let details = result.details.expect("an error has details");
+        assert!(details.contains(needle), "{details}");
+    }
 }

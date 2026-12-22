@@ -1,5 +1,6 @@
 //! Loading and validating `.stellar-canary.toml`.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -32,6 +33,15 @@ pub const DEFAULT_NETWORK: &str = "testnet";
 /// `.stellar-canary.toml` names one (see [`resolve_settings`]).
 pub const DEFAULT_FIXTURES_DIR: &str = "fixtures";
 
+/// The environment variable [`EnvOverrides`] reads `network` from.
+pub const ENV_NETWORK: &str = "STELLAR_CANARY_NETWORK";
+
+/// The environment variable [`EnvOverrides`] reads `rpc_url` from.
+pub const ENV_RPC_URL: &str = "STELLAR_CANARY_RPC_URL";
+
+/// The environment variable [`EnvOverrides`] reads `fixtures_dir` from.
+pub const ENV_FIXTURES_DIR: &str = "STELLAR_CANARY_FIXTURES_DIR";
+
 #[derive(Debug, thiserror::Error)]
 /// Errors returned while reading, parsing, or validating a Canary configuration.
 ///
@@ -39,33 +49,62 @@ pub const DEFAULT_FIXTURES_DIR: &str = "fixtures";
 /// applicable, so callers can report actionable diagnostics to the contributor
 /// who owns that project configuration.
 pub enum ConfigError {
+    /// The file could not be inspected or read. [`load`] reports a missing file
+    /// this way; [`load_from_root`] returns `Ok(None)` for one instead.
     #[error("failed to read configuration file {path}: {source}")]
     Read {
+        /// The configuration file involved.
         path: PathBuf,
+        /// The underlying I/O error.
         #[source]
         source: std::io::Error,
     },
 
+    /// The path is a symbolic link, dangling or not. Links are never followed.
     #[error(
         "configuration file {path} is a symbolic link; a configuration file must be a regular file"
     )]
-    Symlink { path: PathBuf },
+    Symlink {
+        /// The configuration file involved.
+        path: PathBuf,
+    },
 
+    /// The path exists but is not a regular file, for example a directory.
     #[error("configuration file {path} is not a regular file")]
-    NotRegularFile { path: PathBuf },
+    NotRegularFile {
+        /// The configuration file involved.
+        path: PathBuf,
+    },
 
+    /// The text is not valid TOML or does not fit the schema, which includes
+    /// unknown keys and sections.
     #[error("failed to parse configuration file {path}: {source}")]
     Parse {
+        /// The configuration file involved.
         path: PathBuf,
+        /// The underlying TOML error.
         #[source]
         source: Box<toml::de::Error>,
     },
 
+    /// The file parsed, but its `version` is not [`SUPPORTED_CONFIG_VERSION`].
     #[error("unsupported configuration version {found} in {path}: this build supports version {SUPPORTED_CONFIG_VERSION}")]
-    UnsupportedVersion { path: PathBuf, found: u32 },
+    UnsupportedVersion {
+        /// The configuration file involved.
+        path: PathBuf,
+        /// The `version` the file declares.
+        found: u32,
+    },
 
+    /// The file parsed, but a value breaks a rule checked after parsing:
+    /// `protocol` is zero, or every test surface is disabled.
     #[error("invalid configuration in {path}: {reason}")]
-    Invalid { path: PathBuf, reason: String },
+    Invalid {
+        /// The configuration file involved.
+        path: PathBuf,
+        /// Which rule was broken.
+        reason: String,
+    },
 }
 
 impl From<ConfigError> for CanaryError {
@@ -170,20 +209,84 @@ fn validate(config: &ConfigFile, path: &Path) -> Result<(), ConfigError> {
 /// explicit override stays distinguishable from a clap default.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CliOverrides {
+    /// The `--network` value.
     pub network: Option<String>,
+    /// The `--rpc-url` value.
     pub rpc_url: Option<String>,
+    /// The `--fixtures-dir` value.
     pub fixtures_dir: Option<PathBuf>,
 }
 
-/// A run's settings after cascading CLI > `.stellar-canary.toml` >
-/// built-in defaults, resolved per key (issue #474).
+/// The settings supplied by `STELLAR_CANARY_*` environment variables, for
+/// [`resolve_settings_with_env`] to place between [`CliOverrides`] and
+/// `.stellar-canary.toml`.
+///
+/// `None` means "not set": the next source supplies the value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvOverrides {
+    /// The [`ENV_NETWORK`] value.
+    pub network: Option<String>,
+    /// The [`ENV_RPC_URL`] value.
+    pub rpc_url: Option<String>,
+    /// The [`ENV_FIXTURES_DIR`] value.
+    pub fixtures_dir: Option<PathBuf>,
+}
+
+impl EnvOverrides {
+    /// Reads the overrides from the process environment.
+    ///
+    /// See [`EnvOverrides::from_lookup`] for how values are interpreted.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    /// Reads the overrides through `lookup`, which returns the value of the
+    /// named variable, or `None` when it is unset.
+    ///
+    /// An empty value counts as unset, because CI systems commonly expand an
+    /// undefined variable to an empty string. Any other value is kept
+    /// verbatim and is not validated here. In `network` and `rpc_url`, bytes
+    /// that are not valid Unicode become U+FFFD, so a corrupt value stays
+    /// visible instead of silently falling through to the next source.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use canary_config::{EnvOverrides, ENV_NETWORK, ENV_RPC_URL};
+    ///
+    /// let env = EnvOverrides::from_lookup(|name| match name {
+    ///     ENV_NETWORK => Some("mainnet".into()),
+    ///     ENV_RPC_URL => Some("".into()),
+    ///     _ => None,
+    /// });
+    /// assert_eq!(env.network.as_deref(), Some("mainnet"));
+    /// assert_eq!(env.rpc_url, None);
+    /// ```
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
+        let value = |name| lookup(name).filter(|value| !value.is_empty());
+        let text = |name| value(name).map(|value| value.to_string_lossy().into_owned());
+        EnvOverrides {
+            network: text(ENV_NETWORK),
+            rpc_url: text(ENV_RPC_URL),
+            fixtures_dir: value(ENV_FIXTURES_DIR).map(PathBuf::from),
+        }
+    }
+}
+
+/// A run's settings after cascading every source over the built-in
+/// defaults, resolved per key (issue #474). See
+/// [`resolve_settings_with_env`] for the order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedSettings {
+    /// The network name, taken verbatim from the winning source, or
+    /// [`DEFAULT_NETWORK`].
     pub network: String,
-    /// `None` when neither source names an endpoint. Whether the resolved
+    /// `None` when no source names an endpoint. Whether the resolved
     /// network then has a built-in default RPC URL is decided by the
     /// caller — in `canary-cli`, only `testnet` does.
     pub rpc_url: Option<String>,
+    /// The fixture directory, or [`DEFAULT_FIXTURES_DIR`]. A relative path is
+    /// left as is; the caller resolves it against the project root.
     pub fixtures_dir: PathBuf,
 }
 
@@ -196,15 +299,63 @@ pub struct ResolvedSettings {
 /// are taken verbatim: an unusable `rpc_url` recorded in the
 /// configuration file does not stop a valid `--rpc-url` from winning, and
 /// is never validated here.
+///
+/// The process environment is not consulted; use
+/// [`resolve_settings_with_env`] to include it.
 pub fn resolve_settings(config: &ConfigFile, cli: CliOverrides) -> ResolvedSettings {
+    resolve_settings_with_env(config, EnvOverrides::default(), cli)
+}
+
+/// Resolves the same settings as [`resolve_settings`], with environment
+/// variables as an extra source: CLI > environment > `.stellar-canary.toml` >
+/// built-in defaults.
+///
+/// Precedence is applied per key and values are taken verbatim, exactly as in
+/// [`resolve_settings`]. This function does not read the environment itself:
+/// pass [`EnvOverrides::from_env`] for the real one.
+///
+/// # Examples
+///
+/// ```
+/// use canary_config::{resolve_settings_with_env, CliOverrides, ConfigFile, EnvOverrides};
+///
+/// let config = ConfigFile {
+///     network: Some("mainnet".into()),
+///     ..ConfigFile::default()
+/// };
+/// let env = EnvOverrides {
+///     network: Some("futurenet".into()),
+///     fixtures_dir: Some("env-fixtures".into()),
+///     ..EnvOverrides::default()
+/// };
+/// let cli = CliOverrides {
+///     fixtures_dir: Some("cli-fixtures".into()),
+///     ..CliOverrides::default()
+/// };
+///
+/// let settings = resolve_settings_with_env(&config, env, cli);
+/// assert_eq!(settings.network, "futurenet");
+/// assert_eq!(settings.rpc_url, None);
+/// assert_eq!(settings.fixtures_dir.to_str(), Some("cli-fixtures"));
+/// ```
+pub fn resolve_settings_with_env(
+    config: &ConfigFile,
+    env: EnvOverrides,
+    cli: CliOverrides,
+) -> ResolvedSettings {
     ResolvedSettings {
         network: cli
             .network
+            .or(env.network)
             .or_else(|| config.network.clone())
             .unwrap_or_else(|| DEFAULT_NETWORK.to_string()),
-        rpc_url: cli.rpc_url.or_else(|| config.rpc_url.clone()),
+        rpc_url: cli
+            .rpc_url
+            .or(env.rpc_url)
+            .or_else(|| config.rpc_url.clone()),
         fixtures_dir: cli
             .fixtures_dir
+            .or(env.fixtures_dir)
             .or_else(|| config.fixtures_dir.clone())
             .unwrap_or_else(|| PathBuf::from(DEFAULT_FIXTURES_DIR)),
     }
@@ -217,57 +368,103 @@ pub fn resolve_settings(config: &ConfigFile, cli: CliOverrides) -> ResolvedSetti
 /// executes, and is never repaired or ignored.
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
+    /// The lockfile could not be inspected or read; a missing file is reported
+    /// this way too.
     #[error("failed to read lockfile {path}: {source}")]
     Read {
+        /// The lockfile involved.
         path: PathBuf,
+        /// The underlying I/O error.
         #[source]
         source: std::io::Error,
     },
 
+    /// The lockfile, or the temporary file used to write it, is a symbolic
+    /// link. Links are never followed.
     #[error("lockfile {path} is a symbolic link; a lockfile must be a regular file")]
-    Symlink { path: PathBuf },
+    Symlink {
+        /// The path that is a symbolic link.
+        path: PathBuf,
+    },
 
+    /// The path exists but is not a regular file, for example a directory.
     #[error("lockfile {path} is not a regular file")]
-    NotRegularFile { path: PathBuf },
+    NotRegularFile {
+        /// The lockfile involved.
+        path: PathBuf,
+    },
 
+    /// The lockfile is larger than [`MAX_LOCK_FILE_BYTES`].
     #[error("lockfile {path} is {size} bytes, which exceeds the {limit} byte limit")]
     TooLarge {
+        /// The lockfile involved.
         path: PathBuf,
+        /// The observed size in bytes. Reading stops just past the limit, so this
+        /// can be lower than the real size of a file that grew while being read.
         size: u64,
+        /// The largest accepted size in bytes.
         limit: u64,
     },
 
+    /// The lockfile contains bytes that are not valid UTF-8.
     #[error("lockfile {path} is not valid UTF-8")]
-    NotUtf8 { path: PathBuf },
+    NotUtf8 {
+        /// The lockfile involved.
+        path: PathBuf,
+    },
 
+    /// The text is not valid TOML or does not fit the lockfile schema.
     #[error("failed to parse lockfile {path}: {source}")]
     Parse {
+        /// The lockfile involved.
         path: PathBuf,
+        /// The underlying TOML error.
         #[source]
         source: Box<toml::de::Error>,
     },
 
+    /// `lockVersion` is an integer other than [`SUPPORTED_LOCK_VERSION`].
     #[error("unsupported lockVersion {found} in {path}: this build supports version {supported}")]
     UnsupportedVersion {
+        /// The lockfile involved.
         path: PathBuf,
+        /// The `lockVersion` the file declares.
         found: i64,
+        /// The `lockVersion` this build supports.
         supported: u32,
     },
 
+    /// A value breaks a lockfile rule, `lockVersion` is missing or not an
+    /// integer, or the path to write is not a usable file name.
     #[error("invalid lockfile {path}: {reason}")]
-    Invalid { path: PathBuf, reason: String },
+    Invalid {
+        /// The lockfile involved.
+        path: PathBuf,
+        /// Which rule was broken.
+        reason: String,
+    },
 
+    /// The lockfile could not be written, synced or renamed into place.
     #[error("failed to write lockfile {path}: {source}")]
     Write {
+        /// The path of the failed operation: the lockfile or its temporary file.
         path: PathBuf,
+        /// The underlying I/O error.
         #[source]
         source: std::io::Error,
     },
 
+    /// The temporary file already exists, so another writer holds the lock or a
+    /// previous one was interrupted before removing it.
     #[error(
         "lockfile {path} is being written by another process; retry once {temp} no longer exists"
     )]
-    Busy { path: PathBuf, temp: PathBuf },
+    Busy {
+        /// The lockfile that was to be written.
+        path: PathBuf,
+        /// The temporary file that already exists.
+        temp: PathBuf,
+    },
 }
 
 impl From<LockError> for CanaryError {

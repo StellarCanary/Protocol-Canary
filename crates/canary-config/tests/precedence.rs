@@ -464,3 +464,142 @@ fn real_process_env_vars_parsed_and_prioritized() {
     assert_eq!(res2.protocol, 29);
     assert_eq!(res2.rpc_timeout, 7);
 }
+
+/// The library's environment layer (issue #904): CLI > environment >
+/// `.stellar-canary.toml` > built-in defaults.
+mod env_layer_precedence {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use canary_config::{
+        resolve_settings, resolve_settings_with_env, CliOverrides, ConfigFile, EnvOverrides,
+        ResolvedSettings, DEFAULT_FIXTURES_DIR, DEFAULT_NETWORK, ENV_FIXTURES_DIR, ENV_NETWORK,
+        ENV_RPC_URL,
+    };
+
+    use super::config_with;
+
+    fn env_from(vars: &[(&str, &str)]) -> EnvOverrides {
+        EnvOverrides::from_lookup(|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        })
+    }
+
+    /// Every combination of sources, for every key: the highest one present
+    /// wins, whatever the lower ones hold.
+    #[test]
+    fn highest_present_source_wins_for_every_key() {
+        for mask in 0..8 {
+            let (in_cli, in_env, in_config) = (mask & 4 != 0, mask & 2 != 0, mask & 1 != 0);
+            let config = if in_config {
+                config_with(Some("config"), Some("config"), Some("config"))
+            } else {
+                ConfigFile::default()
+            };
+            let env = if in_env {
+                env_from(&[
+                    (ENV_NETWORK, "env"),
+                    (ENV_RPC_URL, "env"),
+                    (ENV_FIXTURES_DIR, "env"),
+                ])
+            } else {
+                EnvOverrides::default()
+            };
+            let cli = if in_cli {
+                CliOverrides {
+                    network: Some("cli".into()),
+                    rpc_url: Some("cli".into()),
+                    fixtures_dir: Some("cli".into()),
+                }
+            } else {
+                CliOverrides::default()
+            };
+
+            let winner = if in_cli {
+                Some("cli")
+            } else if in_env {
+                Some("env")
+            } else if in_config {
+                Some("config")
+            } else {
+                None
+            };
+            assert_eq!(
+                resolve_settings_with_env(&config, env, cli),
+                ResolvedSettings {
+                    network: winner.unwrap_or(DEFAULT_NETWORK).to_string(),
+                    rpc_url: winner.map(str::to_string),
+                    fixtures_dir: PathBuf::from(winner.unwrap_or(DEFAULT_FIXTURES_DIR)),
+                },
+                "cli: {in_cli}, env: {in_env}, config: {in_config}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_key_can_come_from_a_different_source() {
+        let config = config_with(Some("config"), Some("config"), Some("config"));
+        let env = env_from(&[(ENV_NETWORK, "env"), (ENV_RPC_URL, "env")]);
+        let cli = CliOverrides {
+            network: Some("cli".into()),
+            ..CliOverrides::default()
+        };
+        assert_eq!(
+            resolve_settings_with_env(&config, env, cli),
+            ResolvedSettings {
+                network: "cli".into(),
+                rpc_url: Some("env".into()),
+                fixtures_dir: "config".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn empty_variables_fall_through_to_the_next_source() {
+        let env = env_from(&[(ENV_NETWORK, ""), (ENV_RPC_URL, ""), (ENV_FIXTURES_DIR, "")]);
+        assert_eq!(env, EnvOverrides::default());
+
+        let config = config_with(Some("config"), Some("config"), Some("config"));
+        for config in [config, ConfigFile::default()] {
+            assert_eq!(
+                resolve_settings_with_env(&config, env.clone(), CliOverrides::default()),
+                resolve_settings(&config, CliOverrides::default())
+            );
+        }
+    }
+
+    #[test]
+    fn values_are_kept_verbatim_without_validation() {
+        let env = env_from(&[(ENV_NETWORK, " Main Net "), (ENV_RPC_URL, "not a url")]);
+        assert_eq!(env.network.as_deref(), Some(" Main Net "));
+        assert_eq!(env.rpc_url.as_deref(), Some("not a url"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_values_are_not_silently_dropped() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw = OsString::from_vec(vec![b'a', 0xff]);
+        let env = EnvOverrides::from_lookup(|_| Some(raw.clone()));
+        assert_eq!(env.network.as_deref(), Some("a\u{fffd}"));
+        assert_eq!(env.rpc_url.as_deref(), Some("a\u{fffd}"));
+        // A path does not have to be Unicode, so it survives unchanged.
+        assert_eq!(env.fixtures_dir, Some(PathBuf::from(raw)));
+    }
+
+    /// Uses a variable no other test in this binary touches, since the
+    /// process environment is shared between test threads.
+    #[test]
+    fn from_env_reads_the_process_environment() {
+        std::env::set_var("STELLAR_CANARY_FIXTURES_DIR", "process-env-fixtures");
+        let env = EnvOverrides::from_env();
+        std::env::remove_var("STELLAR_CANARY_FIXTURES_DIR");
+        assert_eq!(
+            env.fixtures_dir,
+            Some(PathBuf::from("process-env-fixtures"))
+        );
+    }
+}

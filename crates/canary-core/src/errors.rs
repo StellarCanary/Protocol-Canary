@@ -10,32 +10,50 @@ use std::fmt;
 /// produce these errors (avoiding a dependency cycle back into
 /// `canary-core`). Downstream crates define their own specific error enum
 /// and convert it with `From`, e.g. `impl From<ConfigError> for CanaryError`.
-#[derive(Debug, thiserror::Error)]
+///
+/// Every variant carries a human-readable message. Equality compares the
+/// variant and that message exactly, which is meant for assertions in tests;
+/// to branch on the kind of failure, use [`CanaryError::category`] instead of
+/// the message text.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CanaryError {
+    /// The project configuration or its lockfile, or a value supplied on the
+    /// command line, is missing, malformed or invalid.
     #[error("configuration error: {0}")]
     Configuration(String),
 
+    /// The project under test could not be classified.
     #[error("project detection error: {0}")]
     Project(String),
 
+    /// A fixture could not be loaded, parsed or validated.
     #[error("invalid fixture: {0}")]
     Fixture(String),
 
+    /// An XDR fixture could not be executed. A fixture that ran and did not
+    /// match its expectation is a [`Status::Fail`](crate::Status::Fail)
+    /// result, not this error.
     #[error("xdr error: {0}")]
     Xdr(String),
 
+    /// A Stellar RPC request failed, or its response could not be used.
     #[error("rpc error: {0}")]
     Rpc(String),
 
+    /// A Soroban transaction could not be built or simulated.
     #[error("soroban error: {0}")]
     Soroban(String),
 
+    /// Git repository metadata could not be read.
     #[error("git error: {0}")]
     Git(String),
 
+    /// The local result cache could not be read, written or cleared.
     #[error("cache error: {0}")]
     Cache(String),
 
+    /// An unexpected failure that fits no other variant, such as the current
+    /// directory being unreadable.
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -44,9 +62,16 @@ pub enum CanaryError {
 /// without matching on error message text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCategory {
+    /// [`CanaryError::Configuration`] and [`CanaryError::Project`]; maps to
+    /// [`ExitCode::ConfigurationError`].
     Configuration,
+    /// [`CanaryError::Fixture`]; maps to [`ExitCode::InvalidFixture`].
     Fixture,
+    /// [`CanaryError::Xdr`], [`CanaryError::Rpc`] and
+    /// [`CanaryError::Soroban`]; maps to [`ExitCode::ExecutionError`].
     Execution,
+    /// [`CanaryError::Git`], [`CanaryError::Cache`] and
+    /// [`CanaryError::Internal`]; maps to [`ExitCode::InternalError`].
     Internal,
 }
 
@@ -73,12 +98,19 @@ impl CanaryError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum ExitCode {
+    /// The command succeeded; for a run, no required check failed.
     Pass = 0,
+    /// A check ran and found an incompatibility.
     CompatibilityFailure = 1,
+    /// The configuration, lockfile or command-line input is invalid.
     ConfigurationError = 2,
+    /// A check could not be executed, for example because RPC is unreachable.
     ExecutionError = 3,
+    /// A fixture failed to load or validate.
     InvalidFixture = 4,
+    /// A failure unrelated to configuration, fixtures or the three surfaces.
     InternalError = 5,
+    /// A fixture pack did not match its registry checksums or pack digest.
     VerificationFailure = 6,
 }
 
@@ -154,6 +186,48 @@ impl From<&CanaryError> for ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_compare_by_variant_and_message() {
+        let err = CanaryError::Rpc("timeout".into());
+        assert_eq!(err, CanaryError::Rpc("timeout".into()));
+        // Same variant, different message.
+        assert_ne!(err, CanaryError::Rpc("refused".into()));
+        // Same message and category, different variant.
+        assert_ne!(err, CanaryError::Soroban("timeout".into()));
+
+        let result: Result<(), CanaryError> = Err(CanaryError::Fixture(String::new()));
+        assert_eq!(result, Err(CanaryError::Fixture(String::new())));
+    }
+
+    #[test]
+    fn every_error_variant_has_its_documented_category() {
+        for (err, category) in [
+            (
+                CanaryError::Configuration(String::new()),
+                ErrorCategory::Configuration,
+            ),
+            (
+                CanaryError::Project(String::new()),
+                ErrorCategory::Configuration,
+            ),
+            (CanaryError::Fixture(String::new()), ErrorCategory::Fixture),
+            (CanaryError::Xdr(String::new()), ErrorCategory::Execution),
+            (CanaryError::Rpc(String::new()), ErrorCategory::Execution),
+            (
+                CanaryError::Soroban(String::new()),
+                ErrorCategory::Execution,
+            ),
+            (CanaryError::Git(String::new()), ErrorCategory::Internal),
+            (CanaryError::Cache(String::new()), ErrorCategory::Internal),
+            (
+                CanaryError::Internal(String::new()),
+                ErrorCategory::Internal,
+            ),
+        ] {
+            assert_eq!(err.category(), category, "{err:?}");
+        }
+    }
 
     #[test]
     fn configuration_and_project_errors_map_to_configuration_error_exit_code() {

@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
+- `canary-config` library: `EnvOverrides` and `resolve_settings_with_env`
+  resolve `network`, `rpc_url` and `fixtures_dir` as CLI > environment >
+  `.stellar-canary.toml` > defaults, reading `STELLAR_CANARY_NETWORK`,
+  `STELLAR_CANARY_RPC_URL` and `STELLAR_CANARY_FIXTURES_DIR` and treating an
+  empty value as unset (#904). `resolve_settings` is unchanged, and the
+  `stellar-canary` commands do not read these variables yet.
+- `canary-core` library: `CanaryError` implements `PartialEq` and `Eq` (#901).
 - Global `--no-color` flag — accepted before or after any subcommand —
   and support for a non-empty `NO_COLOR` environment variable, in the
   `canary-cli` terminal reports and error printing (#925). Machine-readable

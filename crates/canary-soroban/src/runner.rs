@@ -505,7 +505,7 @@ fn parse_arg_at(
             .as_str()
             .map(|s| ScValInput::Address(s.to_string()))
             .ok_or_else(|| {
-                invalid("address arg value must be a G... or C... strkey string".to_string())
+                invalid("address arg value must be a G..., C..., M..., or W... strkey string".to_string())
             }),
         "vec" => {
             check_depth(depth, invalid)?;

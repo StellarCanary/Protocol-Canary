@@ -267,15 +267,19 @@ fn reject_destination_symlinks(dest: &Path, relative: &str) -> Result<(), Archiv
 }
 
 fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
-    let mut to_chmod = Vec::new();
-    let mut cur = Some(dir);
-    while let Some(p) = cur {
-        if p.as_os_str().is_empty() || p.exists() {
-            break;
+    #[cfg(unix)]
+    let to_chmod = {
+        let mut dirs = Vec::new();
+        let mut cur = Some(dir);
+        while let Some(p) = cur {
+            if p.as_os_str().is_empty() || std::fs::symlink_metadata(p).is_ok() {
+                break;
+            }
+            dirs.push(p.to_path_buf());
+            cur = p.parent();
         }
-        to_chmod.push(p.to_path_buf());
-        cur = p.parent();
-    }
+        dirs
+    };
     std::fs::create_dir_all(dir).map_err(|e| ArchiveSafetyError::Io {
         path: dir.to_path_buf(),
         source: e,
@@ -284,7 +288,12 @@ fn create_dir_normalized(dir: &Path) -> Result<(), ArchiveSafetyError> {
     {
         use std::os::unix::fs::PermissionsExt;
         for created in to_chmod {
-            let _ = std::fs::set_permissions(&created, std::fs::Permissions::from_mode(0o755));
+            std::fs::set_permissions(&created, std::fs::Permissions::from_mode(0o755)).map_err(
+                |e| ArchiveSafetyError::Io {
+                    path: created,
+                    source: e,
+                },
+            )?;
         }
     }
     Ok(())
@@ -509,7 +518,7 @@ fn perform_extraction<R: Read>(
 
         let file_path = dest.join(normalized);
         if let Some(parent) = file_path.parent() {
-            if !parent.exists() {
+            if std::fs::symlink_metadata(parent).is_err() {
                 create_dir_normalized(parent)?;
             }
         }

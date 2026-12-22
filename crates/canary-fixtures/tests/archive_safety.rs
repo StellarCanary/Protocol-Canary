@@ -1106,6 +1106,38 @@ fn auto_created_parent_directories_have_0755_permissions() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn preexisting_parent_directory_permissions_are_preserved_while_new_parents_get_0755() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = TestSandbox::new("preexisting-parent-perms");
+    let existing = sandbox.dest.join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("existing/new_sub/file.txt", b"hello")
+        .build();
+
+    extract_archive(archive.as_slice(), &sandbox.dest).unwrap();
+
+    let existing_mode = std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        existing_mode, 0o700,
+        "pre-existing directory mode should be preserved, got 0o{existing_mode:o}"
+    );
+    let new_mode = std::fs::metadata(existing.join("new_sub"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        new_mode, 0o755,
+        "newly created parent directory should get 0o755, got 0o{new_mode:o}"
+    );
+}
+
 #[test]
 fn failed_extraction_into_new_destination_removes_created_dest_dir() {
     let sandbox = TestSandbox::new("new-dest-cleanup");

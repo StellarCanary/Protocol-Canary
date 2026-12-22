@@ -27,10 +27,14 @@ use canary_xdr::{
     encode_ttl_entry, DecodedValue, DefaultXdrRunner, XdrFixture, XdrRunner, XdrTypeName,
 };
 use stellar_xdr::{
-    AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, ClaimableBalanceEntry,
-    ConfigSettingEntry, DataEntry, DiagnosticEvent, Hash, LedgerKey, LiquidityPoolEntry,
-    MuxedAccount, MuxedAccountMed25519, OfferEntry, PublicKey, SignerKey, TransactionMeta,
-    TransactionMetaV4, TrustLineEntry, TtlEntry, Uint256, WriteXdr,
+    AccountEntry, AccountId, AlphaNum4, Asset, AssetCode4, BumpSequenceResult,
+    ClaimableBalanceEntry, ConfigSettingEntry, ContractEvent, ContractEventBody, ContractEventType,
+    ContractEventV0, DataEntry, DiagnosticEvent, ExtensionPoint, Hash, LedgerKey,
+    LiquidityPoolEntry, MuxedAccount, MuxedAccountMed25519, OfferEntry, OperationMetaV2,
+    OperationResult, OperationResultTr, PublicKey, ScVal, SignerKey, SorobanTransactionMeta,
+    SorobanTransactionMetaExt, SorobanTransactionMetaV2, TransactionEvent, TransactionEventStage,
+    TransactionMeta, TransactionMetaV3, TransactionMetaV4, TransactionResult, TransactionResultExt,
+    TransactionResultResult, TrustLineEntry, TtlEntry, Uint256, WriteXdr,
 };
 
 fn assert_generic_roundtrip(type_name: XdrTypeName, value: &DecodedValue) {
@@ -506,6 +510,134 @@ fn transaction_result_meta_soroban_meta_and_diagnostic_event_roundtrip_and_rejec
         let trailing_b64 = STANDARD.encode(&with_trailing);
         assert!(
             decode(*type_name, &trailing_b64).is_err(),
+            "{type_name} must reject trailing bytes"
+        );
+    }
+}
+
+#[test]
+fn populated_transaction_result_and_meta_v3_v4_roundtrip_json_and_reject_invalid() {
+    let tx_success = TransactionResult {
+        fee_charged: 1_000,
+        result: TransactionResultResult::TxSuccess(
+            vec![OperationResult::OpInner(OperationResultTr::BumpSequence(
+                BumpSequenceResult::Success,
+            ))]
+            .try_into()
+            .unwrap(),
+        ),
+        ext: TransactionResultExt::V0,
+    };
+
+    let tx_failed = TransactionResult {
+        fee_charged: 500,
+        result: TransactionResultResult::TxFailed(Vec::new().try_into().unwrap()),
+        ext: TransactionResultExt::V0,
+    };
+
+    let meta_v3 = TransactionMeta::V3(TransactionMetaV3 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: Vec::new().try_into().unwrap(),
+        operations: Vec::new().try_into().unwrap(),
+        tx_changes_after: Vec::new().try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMeta {
+            ext: SorobanTransactionMetaExt::V0,
+            events: Vec::new().try_into().unwrap(),
+            return_value: ScVal::U32(42),
+            diagnostic_events: Vec::new().try_into().unwrap(),
+        }),
+    });
+
+    let meta_v4 = TransactionMeta::V4(TransactionMetaV4 {
+        ext: ExtensionPoint::V0,
+        tx_changes_before: Vec::new().try_into().unwrap(),
+        operations: vec![OperationMetaV2 {
+            ext: ExtensionPoint::V0,
+            changes: Vec::new().try_into().unwrap(),
+            events: Vec::new().try_into().unwrap(),
+        }]
+        .try_into()
+        .unwrap(),
+        tx_changes_after: Vec::new().try_into().unwrap(),
+        soroban_meta: Some(SorobanTransactionMetaV2 {
+            ext: SorobanTransactionMetaExt::V0,
+            return_value: Some(ScVal::Bool(true)),
+        }),
+        events: vec![TransactionEvent {
+            stage: TransactionEventStage::AfterAllTxs,
+            event: ContractEvent {
+                ext: ExtensionPoint::V0,
+                contract_id: None,
+                type_: ContractEventType::Contract,
+                body: ContractEventBody::V0(ContractEventV0 {
+                    topics: vec![ScVal::U32(1)].try_into().unwrap(),
+                    data: ScVal::Void,
+                }),
+            },
+        }]
+        .try_into()
+        .unwrap(),
+        diagnostic_events: Vec::new().try_into().unwrap(),
+    });
+
+    let cases = [
+        (
+            XdrTypeName::TransactionResult,
+            DecodedValue::TransactionResult(Box::new(tx_success)),
+        ),
+        (
+            XdrTypeName::TransactionResult,
+            DecodedValue::TransactionResult(Box::new(tx_failed)),
+        ),
+        (
+            XdrTypeName::TransactionMeta,
+            DecodedValue::TransactionMeta(Box::new(meta_v3)),
+        ),
+        (
+            XdrTypeName::TransactionMeta,
+            DecodedValue::TransactionMeta(Box::new(meta_v4)),
+        ),
+    ];
+
+    for (index, (type_name, value)) in cases.iter().enumerate() {
+        assert_generic_roundtrip(*type_name, value);
+        let base64 = encode(value).expect("encodes");
+        let json_text = serde_json::to_string_pretty(&value.to_json().unwrap()).unwrap();
+
+        let roundtrip_body = format!(
+            "id = \"p28-xdr-tx-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"tx result/meta roundtrip\"\ntype = \"{type_name}\"\nkind = \"roundtrip\"\nvalue_base64 = \"{base64}\"\n"
+        );
+        let fixture = XdrFixture::from_loaded(
+            &parse_fixture_str(&roundtrip_body, Path::new("tx.toml")).unwrap(),
+        )
+        .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+
+        let json_body = format!(
+            "id = \"p28-xdr-tx-json-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"tx result/meta json\"\ntype = \"{type_name}\"\nkind = \"decode-json-equals\"\nvalue_base64 = \"{base64}\"\nexpected_json = '''\n{json_text}\n'''\n"
+        );
+        let fixture =
+            XdrFixture::from_loaded(&parse_fixture_str(&json_body, Path::new("tx.toml")).unwrap())
+                .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+
+        let raw_bytes = match value {
+            DecodedValue::TransactionResult(v) => v.to_xdr(stellar_xdr::Limits::none()).unwrap(),
+            DecodedValue::TransactionMeta(v) => v.to_xdr(stellar_xdr::Limits::none()).unwrap(),
+            _ => unreachable!(),
+        };
+        let truncated = STANDARD.encode(&raw_bytes[..raw_bytes.len() - 1]);
+        assert!(
+            decode(*type_name, &truncated).is_err(),
+            "{type_name} must reject truncated XDR"
+        );
+
+        let mut with_trailing = raw_bytes;
+        with_trailing.push(0x00);
+        assert!(
+            decode(*type_name, &STANDARD.encode(&with_trailing)).is_err(),
             "{type_name} must reject trailing bytes"
         );
     }

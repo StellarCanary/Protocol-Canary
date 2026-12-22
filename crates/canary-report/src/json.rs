@@ -250,14 +250,16 @@ pub enum JsonReportError {
     #[error("unrecognized status {0:?} in JSON report")]
     UnknownStatus(String),
 
-    /// Two entries in `results` share the same `(surface, id)` identity.
+    /// Two entries share the same `(surface, id)` identity: two in
+    /// `results`, two in `skipped`, or one in each.
     ///
-    /// CF-01 section 4 requires every check result to be identified by its
-    /// surface and fixture id; a report that repeats one is corrupted or
+    /// CF-01 section 4 requires every fixture of a run to be identified by
+    /// its surface and fixture id, and a fixture either ran or was skipped,
+    /// once; a report that repeats an identity is corrupted or
     /// manipulated, so it is rejected outright rather than silently
     /// truncating or merging the conflicting entries. `surface` is the
     /// spelling as it appears in the document and `id` is the duplicated
-    /// `testId`.
+    /// `testId` (the `fixtureId` of a skipped entry).
     #[error("duplicate result identity in JSON report: surface {surface:?}, id {id:?}")]
     DuplicateResultIdentity { surface: String, id: String },
 }
@@ -316,7 +318,7 @@ impl TryFrom<JsonReport> for ReportInput {
 
     fn try_from(report: JsonReport) -> Result<Self, Self::Error> {
         // CF-01 section 4: each (surface, id) identity may appear at most
-        // once among the check results. The spelling is tracked before any
+        // once across the check results and the skip list. The spelling is tracked before any
         // conversion so a duplicate is rejected with the identity as it
         // appears in the document.
         let mut seen_identities = std::collections::HashSet::new();
@@ -348,6 +350,12 @@ impl TryFrom<JsonReport> for ReportInput {
             .skipped
             .into_iter()
             .map(|s| {
+                if !seen_identities.insert((s.surface.clone(), s.fixture_id.clone())) {
+                    return Err(JsonReportError::DuplicateResultIdentity {
+                        surface: s.surface,
+                        id: s.fixture_id,
+                    });
+                }
                 Ok(SkipSummary {
                     fixture_id: s.fixture_id,
                     surface: parse_surface(&s.surface)?,
@@ -872,6 +880,57 @@ mod tests {
         // And re-rendering the fallback writes a real, non-empty code.
         let rerendered = rendered_value(&parsed);
         assert_eq!(rerendered["skipped"][0]["code"], "UNKNOWN");
+    }
+
+    fn parse_duplicate(report: &ReportInput) -> (String, String) {
+        match JsonReporter::parse(&JsonReporter::render(report)) {
+            Err(JsonReportError::DuplicateResultIdentity { surface, id }) => (surface, id),
+            other => panic!("expected DuplicateResultIdentity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_a_duplicate_identity_within_skipped() {
+        let mut report = input();
+        let mut repeated = report.skipped[0].clone();
+        // A different reason does not make it a different fixture.
+        repeated.reason = "soroban checks are disabled in configuration".into();
+        repeated.code = SkipCode::SurfaceDisabled;
+        report.skipped.push(repeated);
+        assert_eq!(
+            parse_duplicate(&report),
+            ("soroban".to_string(), "p28-soroban-1".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_an_identity_that_is_both_a_result_and_skipped() {
+        let mut report = input();
+        report.skipped.push(SkipSummary {
+            fixture_id: "p28-xdr-1".into(),
+            surface: Surface::Xdr,
+            reason: "xdr checks are disabled in configuration".into(),
+            code: SkipCode::SurfaceDisabled,
+        });
+        assert_eq!(
+            parse_duplicate(&report),
+            ("xdr".to_string(), "p28-xdr-1".to_string())
+        );
+    }
+
+    #[test]
+    fn accepts_a_skipped_id_that_repeats_only_on_another_surface() {
+        let mut report = input();
+        for (id, surface) in [("p28-xdr-1", Surface::Rpc), ("p28-soroban-1", Surface::Rpc)] {
+            report.skipped.push(SkipSummary {
+                fixture_id: id.into(),
+                surface,
+                reason: "rpc checks are disabled in configuration".into(),
+                code: SkipCode::SurfaceDisabled,
+            });
+        }
+        let parsed = JsonReporter::parse(&JsonReporter::render(&report)).unwrap();
+        assert_eq!(parsed.skipped, report.skipped);
     }
 
     #[test]

@@ -86,7 +86,9 @@ implementing change lands; until then they are a plan.
 - A result is identified inside one report by `(surface, fixtureId)`, using
   `testId` when `fixtureId` is absent. The loader rejects duplicate fixture ids
   across the whole tree, so this is unique per run. A report in which two
-  results share an identity is invalid and must be rejected by consumers.
+  entries share an identity is invalid and must be rejected by consumers. The
+  rule covers `results` and `skipped` together: a repeated skipped entry, or one
+  fixture listed as both a result and a skip, is also a duplicate.
 - Result identity across reports (comparison) is defined in CF-05.
 - Report identity (what run produced this) is the tuple
   `(toolVersion, targetProtocol, fixturePack.digest when present, git.commit,

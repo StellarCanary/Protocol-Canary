@@ -3,9 +3,24 @@
 //!
 //! Reference:
 //! https://github.com/stellar/rs-soroban-sdk/blob/v30.0.0/soroban-sdk/src/tests/crypto_ml_dsa.rs
+//!
+//! # Expected error for the negative cases
+//!
+//! The pinned SDK reference above expects `Error(Crypto, InvalidInput)` for
+//! every rejected verification, and so do the negative tests here. That code
+//! is only visible inside the contract frame: a generated `try_*` client goes
+//! through the host's `try_call`, which narrows every non-contract error to
+//! `Error(Context, InvalidAction)`. An assertion on the client result alone
+//! would therefore also accept an unrelated host failure, so each negative
+//! test runs the contract function under `Env::try_as_contract`, which
+//! returns the host's original structured error, and asserts on that.
 
 use ml_dsa::{MlDsa44, MlDsa65, MlDsa87, MlDsaParams, SigningKey};
-use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short,
+    xdr::{ScErrorCode, ScErrorType},
+    Bytes, BytesN, Env, Error, InvokeError,
+};
 
 const TEST_SEED: [u8; 32] = [0x42; 32];
 const ALT_SEED: [u8; 32] = [0x99; 32];
@@ -49,6 +64,41 @@ fn bytes_n<const N: usize>(env: &Env, data: &[u8]) -> BytesN<N> {
     BytesN::from_array(env, &arr)
 }
 
+/// Asserts that a contract frame failed with exactly
+/// `Error(Crypto, InvalidInput)`; success or any other error panics.
+#[track_caller]
+fn assert_crypto_invalid_input(result: Result<(), Result<Error, InvokeError>>, case: &str) {
+    let expected = Error::from_type_and_code(ScErrorType::Crypto, ScErrorCode::InvalidInput);
+    assert_eq!(result, Err(Ok(expected)), "{case}");
+}
+
+/// The negative tests must not be satisfied by just any host error.
+#[test]
+#[should_panic(expected = "unrelated host error")]
+fn an_unrelated_host_error_does_not_satisfy_the_assertion() {
+    let env = Env::default();
+    let contract_id = env.register(MlDsaVerifyContract, ());
+    // Extending the TTL of a missing entry is Error(Storage, MissingValue).
+    let result = env.try_as_contract::<(), Error>(&contract_id, || {
+        env.storage()
+            .persistent()
+            .extend_ttl(&symbol_short!("missing"), 1, 100);
+    });
+    let storage_error = Error::from_type_and_code(ScErrorType::Storage, ScErrorCode::MissingValue);
+    // Checked without `assert!` so that the only panic carrying the expected
+    // message is the one raised by the assertion under test.
+    if result != Err(Ok(storage_error)) {
+        panic!("setup: expected {storage_error:?}, got {result:?}");
+    }
+    assert_crypto_invalid_input(result, "unrelated host error");
+}
+
+#[test]
+#[should_panic(expected = "successful call")]
+fn a_successful_call_does_not_satisfy_the_assertion() {
+    assert_crypto_invalid_input(Ok(()), "successful call");
+}
+
 macro_rules! cap87_suite {
     ($mod_name:ident, $param:ty, $method:ident, $try_method:ident, $pk_len:literal, $sig_len:literal) => {
         mod $mod_name {
@@ -59,6 +109,27 @@ macro_rules! cap87_suite {
                 let contract_id = env.register(MlDsaVerifyContract, ());
                 let client = MlDsaVerifyContractClient::new(&env, &contract_id);
                 (env, client)
+            }
+
+            /// Asserts that the inputs are rejected with
+            /// `Error(Crypto, InvalidInput)`, and that the rejection also
+            /// reaches a caller across the contract boundary.
+            #[track_caller]
+            fn assert_rejected(case: &str, pk: &[u8], msg: &[u8], sig: &[u8], ctx: &[u8]) {
+                let (env, client) = setup();
+                let pk = bytes_n::<$pk_len>(&env, pk);
+                let msg = bytes_from_slice(&env, msg);
+                let sig = bytes_n::<$sig_len>(&env, sig);
+                let ctx = bytes_from_slice(&env, ctx);
+
+                assert!(
+                    client.$try_method(&pk, &msg, &sig, &ctx).is_err(),
+                    "{case}: the client call must fail"
+                );
+                let result = env.try_as_contract::<(), Error>(&client.address, || {
+                    MlDsaVerifyContract::$method(env.clone(), pk, msg, sig, ctx)
+                });
+                assert_crypto_invalid_input(result, case);
             }
 
             #[test]
@@ -112,77 +183,39 @@ macro_rules! cap87_suite {
 
             #[test]
             fn rejects_wrong_message() {
-                let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let mut wrong_msg = MESSAGE.to_vec();
                 wrong_msg[0] ^= 0x01;
-                let res = client.$try_method(
-                    &bytes_n::<$pk_len>(&env, &pk),
-                    &bytes_from_slice(&env, &wrong_msg),
-                    &bytes_n::<$sig_len>(&env, &sig),
-                    &bytes_from_slice(&env, CONTEXT),
-                );
-                assert!(res.is_err(), "wrong message must fail host verification");
+                assert_rejected("wrong message", &pk, &wrong_msg, &sig, CONTEXT);
             }
 
             #[test]
             fn rejects_wrong_context() {
-                let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let mut wrong_ctx = CONTEXT.to_vec();
                 wrong_ctx[0] ^= 0x01;
-                let res = client.$try_method(
-                    &bytes_n::<$pk_len>(&env, &pk),
-                    &bytes_from_slice(&env, MESSAGE),
-                    &bytes_n::<$sig_len>(&env, &sig),
-                    &bytes_from_slice(&env, &wrong_ctx),
-                );
-                assert!(res.is_err(), "wrong context must fail host verification");
+                assert_rejected("wrong context", &pk, MESSAGE, &sig, &wrong_ctx);
             }
 
             #[test]
             fn rejects_wrong_public_key() {
-                let (env, client) = setup();
                 let (_pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let (alt_pk, _alt_sig) = sign_fixture::<$param>(ALT_SEED, MESSAGE, CONTEXT);
-                let res = client.$try_method(
-                    &bytes_n::<$pk_len>(&env, &alt_pk),
-                    &bytes_from_slice(&env, MESSAGE),
-                    &bytes_n::<$sig_len>(&env, &sig),
-                    &bytes_from_slice(&env, CONTEXT),
-                );
-                assert!(res.is_err(), "wrong public key must fail host verification");
+                assert_rejected("wrong public key", &alt_pk, MESSAGE, &sig, CONTEXT);
             }
 
             #[test]
             fn rejects_corrupted_signature() {
-                let (env, client) = setup();
                 let (pk, mut sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 sig[0] ^= 0xff;
-                let res = client.$try_method(
-                    &bytes_n::<$pk_len>(&env, &pk),
-                    &bytes_from_slice(&env, MESSAGE),
-                    &bytes_n::<$sig_len>(&env, &sig),
-                    &bytes_from_slice(&env, CONTEXT),
-                );
-                assert!(
-                    res.is_err(),
-                    "corrupted signature must fail host verification"
-                );
+                assert_rejected("corrupted signature", &pk, MESSAGE, &sig, CONTEXT);
             }
 
             #[test]
             fn rejects_oversized_context_over_255_bytes() {
-                let (env, client) = setup();
                 let (pk, sig) = sign_fixture::<$param>(TEST_SEED, MESSAGE, CONTEXT);
                 let overlong_ctx = [0xabu8; 256];
-                let res = client.$try_method(
-                    &bytes_n::<$pk_len>(&env, &pk),
-                    &bytes_from_slice(&env, MESSAGE),
-                    &bytes_n::<$sig_len>(&env, &sig),
-                    &bytes_from_slice(&env, &overlong_ctx),
-                );
-                assert!(res.is_err(), "context > 255 bytes must be rejected by host");
+                assert_rejected("256-byte context", &pk, MESSAGE, &sig, &overlong_ctx);
             }
         }
     };

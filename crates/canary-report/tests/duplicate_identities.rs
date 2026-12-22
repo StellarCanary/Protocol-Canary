@@ -1,7 +1,7 @@
-//! Report-parsing identity tests (issue #475): a report whose `results`
-//! repeat a `(surface, id)` identity is rejected per CF-01 section 4,
-//! while unique reports — including the same id on two surfaces, and a
-//! skipped entry sharing a result's identity — still parse.
+//! Report-parsing identity tests (issues #475 and #897): a report that
+//! repeats a `(surface, id)` identity, within `results`, within `skipped` or
+//! across the two, is rejected per CF-01 section 4, while unique reports —
+//! including the same id on two surfaces — still parse.
 
 use canary_core::{
     CompatibilityResult, GitContext, PolicyDecision, ProjectType, ProtocolVersion, ResultSource,
@@ -130,9 +130,8 @@ fn accepts_a_report_where_every_identity_is_unique() {
 }
 
 #[test]
-fn a_skipped_entry_may_share_a_result_identity() {
-    // CF-01's own example skips a fixture under the same id a result uses;
-    // the uniqueness rule applies to `results`, not to the skip list.
+fn a_skipped_entry_may_not_share_a_result_identity() {
+    // A fixture either ran or was skipped; one identity cannot be both.
     let input = report_with(
         vec![result("example-xdr-fixture", Surface::Xdr)],
         vec![SkipSummary {
@@ -143,9 +142,15 @@ fn a_skipped_entry_may_share_a_result_identity() {
         }],
     );
 
-    let parsed = render_then_parse(&input).expect("skip list is not part of the identity rule");
-    assert_eq!(parsed.results.len(), 1);
-    assert_eq!(parsed.skipped.len(), 1);
+    let err = render_then_parse(&input).expect_err("a result/skip collision must be rejected");
+    assert!(
+        matches!(
+            &err,
+            JsonReportError::DuplicateResultIdentity { surface, id }
+                if surface == "xdr" && id == "example-xdr-fixture"
+        ),
+        "{err:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -153,8 +158,8 @@ fn a_skipped_entry_may_share_a_result_identity() {
 // ---------------------------------------------------------------------------
 //
 // Two layers guard identity uniqueness. `JsonReporter::parse` rejects a
-// document whose `results` repeat a `(surface, testId)` pair (CF-01 section
-// 4). `diff::compare`, which aggregates two reports by identity, indexes
+// document whose `results` and `skipped` entries repeat a `(surface, id)`
+// pair, keying results by `testId` (CF-01 section 4). `diff::compare`, which aggregates two reports by identity, indexes
 // *every* entry — results by `fixtureId` (falling back to `testId`) and the
 // skip list by `fixtureId` — and refuses a side that repeats one (CF-05
 // section 7). The tests below pin both layers, the diagnostics they produce,
@@ -312,16 +317,14 @@ fn aggregation_identifies_results_by_fixture_id_not_test_id() {
 }
 
 #[test]
-fn a_skip_sharing_a_result_identity_parses_but_cannot_be_aggregated() {
-    // CF-01 permits the shape (the uniqueness rule covers `results` only), but
-    // a comparison cannot give one identity two states, so CF-05 refuses it.
+fn a_skip_sharing_a_result_identity_cannot_be_aggregated() {
+    // Parsing already refuses this shape; a report built in memory reaches
+    // the comparison without being parsed, so CF-05 refuses it as well.
     let input = report_with(
         vec![result("example-xdr-fixture", Surface::Xdr)],
         vec![skip("example-xdr-fixture", Surface::Xdr)],
     );
-    let parsed = render_then_parse(&input).expect("the skip list is outside the CF-01 rule");
-
-    let err = compare(&parsed, &parsed, CompareOptions::default())
+    let err = compare(&input, &input, CompareOptions::default())
         .expect_err("one identity cannot be both a result and a skip");
     assert!(
         matches!(

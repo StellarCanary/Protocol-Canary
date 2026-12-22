@@ -23,6 +23,7 @@
 //! registry manifests.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -116,6 +117,37 @@ fn io_error(path: &Path, source: std::io::Error) -> PackError {
     }
 }
 
+fn check_regular_file_limit(path: &Path, relative: &str) -> Result<u64, PackError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| io_error(path, e))?;
+    if meta.file_type().is_symlink() {
+        return Err(PackError::SymbolicLink {
+            path: path.to_path_buf(),
+        });
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(PackError::Limit(format!(
+            "{relative} is {} bytes, over the {MAX_FILE_BYTES}-byte per-file maximum",
+            meta.len()
+        )));
+    }
+    Ok(meta.len())
+}
+
+fn read_bounded_bytes(path: &Path, relative: &str, hint_len: u64) -> Result<Vec<u8>, PackError> {
+    let file = std::fs::File::open(path).map_err(|e| io_error(path, e))?;
+    let mut buf = Vec::with_capacity(hint_len as usize);
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| io_error(path, e))?;
+    if buf.len() as u64 > MAX_FILE_BYTES {
+        return Err(PackError::Limit(format!(
+            "{relative} is {} bytes, over the {MAX_FILE_BYTES}-byte per-file maximum",
+            buf.len()
+        )));
+    }
+    Ok(buf)
+}
+
 /// Computes the `canary-pack-v1` digest of the pack rooted at `root`.
 ///
 /// # Errors
@@ -127,27 +159,30 @@ fn io_error(path: &Path, source: std::io::Error) -> PackError {
 pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
     let mut tomls = Vec::new();
     walk(root, root, &mut tomls)?;
+    tomls.sort_by(|a, b| a.0.cmp(&b.0));
 
     // Distinct member paths -> absolute location, sorted by path bytes.
     let mut members: BTreeMap<String, PathBuf> = BTreeMap::new();
     // Each `.toml` member's text, read and parsed once here and hashed from
     // the same bytes below.
     let mut toml_texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut toml_total: u64 = 0;
     for (relative, absolute) in &tomls {
-        let meta = std::fs::symlink_metadata(absolute).map_err(|e| io_error(absolute, e))?;
-        if meta.file_type().is_symlink() {
-            return Err(PackError::SymbolicLink {
-                path: absolute.clone(),
-            });
-        }
-        if meta.len() > MAX_FILE_BYTES {
+        let meta_len = check_regular_file_limit(absolute, relative)?;
+        toml_total = toml_total.saturating_add(meta_len);
+        if toml_total > MAX_PACK_BYTES {
             return Err(PackError::Limit(format!(
-                "{relative} is {} bytes, over the {MAX_FILE_BYTES}-byte per-file maximum",
-                meta.len()
+                "pack exceeds the {MAX_PACK_BYTES}-byte total maximum"
             )));
         }
         members.insert(relative.clone(), absolute.clone());
-        let text = std::fs::read_to_string(absolute).map_err(|e| io_error(absolute, e))?;
+        let raw = read_bounded_bytes(absolute, relative, meta_len)?;
+        let text = String::from_utf8(raw).map_err(|e| {
+            io_error(
+                absolute,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+            )
+        })?;
         let table: toml::Table =
             text.parse()
                 .map_err(|e: toml::de::Error| PackError::InvalidToml {
@@ -175,27 +210,21 @@ pub fn pack_digest(root: &Path) -> Result<PackDigest, PackError> {
     let mut files = Vec::with_capacity(members.len());
     let mut total: u64 = 0;
     for (relative, absolute) in &members {
-        let meta = std::fs::symlink_metadata(absolute).map_err(|e| io_error(absolute, e))?;
-        if meta.file_type().is_symlink() {
-            return Err(PackError::SymbolicLink {
-                path: absolute.clone(),
-            });
-        }
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(PackError::Limit(format!(
-                "{relative} is {} bytes, over the {MAX_FILE_BYTES}-byte per-file maximum",
-                meta.len()
-            )));
-        }
+        let meta_len = check_regular_file_limit(absolute, relative)?;
         let payload_bytes;
         let bytes: &[u8] = if let Some(text) = toml_texts.get(relative) {
             text.as_bytes()
         } else {
-            payload_bytes = std::fs::read(absolute).map_err(|e| io_error(absolute, e))?;
+            if total.saturating_add(meta_len) > MAX_PACK_BYTES {
+                return Err(PackError::Limit(format!(
+                    "pack exceeds the {MAX_PACK_BYTES}-byte total maximum"
+                )));
+            }
+            payload_bytes = read_bounded_bytes(absolute, relative, meta_len)?;
             &payload_bytes
         };
         let size = bytes.len() as u64;
-        total += size;
+        total = total.saturating_add(size);
         if total > MAX_PACK_BYTES {
             return Err(PackError::Limit(format!(
                 "pack exceeds the {MAX_PACK_BYTES}-byte total maximum"
@@ -548,6 +577,21 @@ kind = \"field-exists\"\nfield = \"passphrase\"\n";
         assert!(
             matches!(pack_digest(&dir.path), Err(PackError::Limit(_))),
             "oversized .toml must fail with Limit before read_to_string"
+        );
+    }
+
+    #[test]
+    fn pack_total_byte_limit_is_enforced_before_reading_excess_tomls() {
+        let dir = temp_dir("pack-total-limit-before-read");
+        let valid_chunk = vec![b'#'; MAX_FILE_BYTES as usize];
+        for i in 0..16 {
+            put(&dir.path, &format!("f_{i:02}.toml"), &valid_chunk);
+        }
+        let excess_invalid_utf8 = vec![0xff; 1];
+        put(&dir.path, "z_excess.toml", &excess_invalid_utf8);
+        assert!(
+            matches!(pack_digest(&dir.path), Err(PackError::Limit(_))),
+            "pack exceeding MAX_PACK_BYTES must fail with Limit before reading excess .toml bytes"
         );
     }
 }

@@ -56,6 +56,16 @@ CI runs fmt, check, test, and clippy on Linux, macOS, and Windows
 use `std::path` APIs rather than hand-built separator strings, and don't
 assume a POSIX-only tool is on `PATH`.
 
+`tests/cap87-env` is a standalone crate that the workspace commands above do
+not build. CI checks it in its own job with Rust 1.91.0; run the same checks
+when you change it:
+
+```bash
+cargo fmt --manifest-path tests/cap87-env/Cargo.toml -- --check
+cargo test --manifest-path tests/cap87-env/Cargo.toml --test cap87_ml_dsa_env --locked
+cargo clippy --manifest-path tests/cap87-env/Cargo.toml --all-targets --locked -- -D warnings
+```
+
 ## Coding standards
 
 - No `unwrap()`/`expect()` in non-test code unless the invariant really

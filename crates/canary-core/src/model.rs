@@ -44,6 +44,30 @@ impl fmt::Display for Surface {
 impl std::str::FromStr for Surface {
     type Err = String;
 
+    /// Parses the lowercase name that [`Surface`]'s `Display` writes.
+    ///
+    /// Matching is exact: other casing, surrounding whitespace and the empty
+    /// string are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the rejected input and the accepted values.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::str::FromStr;
+    ///
+    /// use canary_core::Surface;
+    ///
+    /// assert_eq!(Surface::from_str("xdr"), Ok(Surface::Xdr));
+    /// assert_eq!("soroban".parse(), Ok(Surface::Soroban));
+    ///
+    /// assert_eq!(
+    ///     Surface::from_str("XDR"),
+    ///     Err("unknown surface \"XDR\": expected 'xdr', 'rpc', or 'soroban'".to_string())
+    /// );
+    /// ```
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "xdr" => Ok(Surface::Xdr),
@@ -124,13 +148,22 @@ impl fmt::Display for ResultSource {
 /// surface runner and consumed by every reporter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompatibilityResult {
+    /// Identifies the check. The surface runners set it to the fixture id.
     pub test_id: String,
+    /// The protocol version the check was run for.
     pub protocol: ProtocolVersion,
+    /// The compatibility surface the check exercised.
     pub surface: Surface,
+    /// The outcome of the check.
     pub status: Status,
+    /// A short human-readable description of the outcome.
     pub summary: String,
+    /// Further diagnostics, such as an error message, when there are any.
     pub details: Option<String>,
+    /// How long the check took, in milliseconds.
     pub duration_ms: u64,
+    /// The [`FixtureMetadata::id`] of the fixture that was run, or `None` for
+    /// a result not tied to a fixture.
     pub fixture_id: Option<String>,
     /// Whether this result was executed now or replayed from the cache.
     /// Runners set [`ResultSource::Live`]; the result cache sets
@@ -240,9 +273,16 @@ impl Capability {
 /// Everything the pipeline knows about the project being checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectContext {
+    /// The project root directory that was inspected.
     pub root: std::path::PathBuf,
+    /// The display name: the final component of `root`, or `"project"` when
+    /// `root` has none.
     pub name: String,
+    /// The detected project type, or the one set explicitly in
+    /// `.stellar-canary.toml`.
     pub project_type: ProjectType,
+    /// The capabilities available to fixtures; see
+    /// [`ProjectContext::has_capability`].
     pub capabilities: Vec<Capability>,
 }
 
@@ -307,9 +347,14 @@ impl fmt::Display for NetworkName {
 /// The network a live (RPC/Soroban) check runs against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkContext {
+    /// The network being targeted.
     pub name: NetworkName,
+    /// The Stellar RPC endpoint. Empty when the run makes no live checks.
     pub rpc_url: String,
+    /// The network passphrase. Empty when the run makes no live checks.
     pub passphrase: String,
+    /// The protocol version the endpoint reported, or `None` when it was not
+    /// queried or did not answer. This can differ from the target protocol.
     pub observed_protocol: Option<ProtocolVersion>,
 }
 
@@ -320,8 +365,13 @@ pub struct NetworkContext {
 /// outside of Git must not fail a compatibility run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitContext {
+    /// The full hash of the `HEAD` commit.
     pub commit: Option<String>,
+    /// The current branch name; also `None` when `HEAD` is detached.
     pub branch: Option<String>,
+    /// Whether `git status` lists any change, untracked files included.
+    /// `canary-git` reports `Some(false)`, not `None`, outside a repository, so
+    /// read this together with `commit`.
     pub is_dirty: Option<bool>,
 }
 
@@ -329,9 +379,14 @@ pub struct GitContext {
 /// configuration file defaults (CLI flags win).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOptions {
+    /// Include skip reasons in reports and log each RPC attempt to stderr.
     pub verbose: bool,
+    /// Shorten terminal output to a single status line.
     pub quiet: bool,
+    /// Maximum number of RPC and Soroban fixtures in flight at once. The
+    /// runner treats `0` as `1`. Defaults to `4`.
     pub max_concurrency: u32,
+    /// Timeout for each RPC request, in seconds. Defaults to `10`.
     pub rpc_timeout: u64,
     /// Maximum retries after a failed RPC attempt: `0` disables retries
     /// (one attempt is always made, and the first network error fails the
@@ -372,12 +427,22 @@ impl Default for RunOptions {
 /// interprets it, e.g. `canary-xdr::XdrFixture`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FixtureMetadata {
+    /// The unique fixture id, for example `p28-xdr-cap83-001`.
     pub id: String,
+    /// The protocol version the fixture applies to, matched exactly against
+    /// the target protocol of a run.
     pub protocol: ProtocolVersion,
+    /// The compatibility surface that runs the fixture.
     pub surface: Surface,
+    /// A free-text grouping label, for example `cap-83`.
     pub category: String,
+    /// A human-readable description of what the fixture checks.
     pub description: String,
+    /// The upstream source the fixture is derived from, for example
+    /// `CAP-0083`.
     pub source_reference: Option<String>,
+    /// Capabilities the project must have for the fixture to run; it is
+    /// skipped when any is missing. Empty means it applies to every project.
     pub required_capabilities: Vec<Capability>,
     /// SHA-256 (lowercase hex) of everything that defines this fixture's
     /// behavior: the fixture file's bytes and the bytes of any `input_file`
@@ -548,13 +613,30 @@ impl FixtureStore {
 /// declare it (see `CONTRIBUTING.md`, "Adding a new protocol pack").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolPack {
+    /// The protocol version the pack covers.
     pub version: ProtocolVersion,
+    /// Metadata for the fixtures in the pack.
     pub fixtures: Vec<FixtureMetadata>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_parsing_accepts_only_exact_lowercase_names() {
+        for surface in [Surface::Xdr, Surface::Rpc, Surface::Soroban] {
+            assert_eq!(surface.to_string().parse(), Ok(surface));
+        }
+        for input in ["", "XDR", " rpc", "soroban ", "horizon"] {
+            assert_eq!(
+                input.parse::<Surface>(),
+                Err(format!(
+                    "unknown surface {input:?}: expected 'xdr', 'rpc', or 'soroban'"
+                ))
+            );
+        }
+    }
 
     #[test]
     fn protocol_version_displays_as_its_number() {

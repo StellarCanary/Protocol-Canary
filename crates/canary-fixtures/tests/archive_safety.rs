@@ -1106,6 +1106,38 @@ fn auto_created_parent_directories_have_0755_permissions() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn preexisting_parent_directory_permissions_are_preserved_while_new_parents_get_0755() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = TestSandbox::new("preexisting-parent-perms");
+    let existing = sandbox.dest.join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("existing/new_sub/file.txt", b"hello")
+        .build();
+
+    extract_archive(archive.as_slice(), &sandbox.dest).unwrap();
+
+    let existing_mode = std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        existing_mode, 0o700,
+        "pre-existing directory mode should be preserved, got 0o{existing_mode:o}"
+    );
+    let new_mode = std::fs::metadata(existing.join("new_sub"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        new_mode, 0o755,
+        "newly created parent directory should get 0o755, got 0o{new_mode:o}"
+    );
+}
+
 #[test]
 fn failed_extraction_into_new_destination_removes_created_dest_dir() {
     let sandbox = TestSandbox::new("new-dest-cleanup");
@@ -1121,6 +1153,52 @@ fn failed_extraction_into_new_destination_removes_created_dest_dir() {
     assert!(
         !new_dest.exists(),
         "newly created destination directory should be removed after failed extraction"
+    );
+}
+
+#[test]
+fn failed_extraction_into_nested_new_destination_removes_all_created_ancestors() {
+    let sandbox = TestSandbox::new("nested-new-dest-cleanup");
+    let created_parent = sandbox.dir.join("new_parent");
+    let nested_dest = created_parent.join("nested_dest");
+    assert!(!created_parent.exists());
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("ok.txt", b"written")
+        .symlink("bad", "/etc/passwd")
+        .build();
+
+    assert!(extract_archive(archive.as_slice(), &nested_dest).is_err());
+    assert!(
+        !nested_dest.exists(),
+        "nested newly created destination directory should be removed after failed extraction"
+    );
+    assert!(
+        !created_parent.exists(),
+        "newly created parent ancestor directory should also be removed after failed extraction"
+    );
+    sandbox.assert_nothing_written_outside();
+}
+
+#[test]
+fn failed_extraction_into_preexisting_empty_dest_preserves_dest_dir() {
+    let sandbox = TestSandbox::new("preexisting-empty-dest");
+    assert!(sandbox.dest.is_dir());
+
+    let archive = ArchiveFixtureBuilder::new()
+        .file("ok.txt", b"written")
+        .symlink("bad", "/etc/passwd")
+        .build();
+
+    assert!(extract_archive(archive.as_slice(), &sandbox.dest).is_err());
+    assert!(
+        sandbox.dest.is_dir(),
+        "pre-existing destination directory should be preserved on failed extraction"
+    );
+    assert_eq!(
+        std::fs::read_dir(&sandbox.dest).unwrap().count(),
+        0,
+        "partially extracted files inside pre-existing destination should be removed"
     );
 }
 
@@ -1142,6 +1220,43 @@ fn total_byte_limit_checked_before_creating_next_output_file() {
         Err(ArchiveSafetyError::TotalSizeLimitExceeded { .. })
     ));
     assert!(!sandbox.dest.join("second.txt").exists());
+}
+
+#[test]
+fn total_byte_limit_exact_boundary_and_empty_file_succeed() {
+    let sandbox = TestSandbox::new("total-limit-exact");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("exact.txt", b"0123456789")
+        .file("empty.txt", b"")
+        .build();
+
+    let limits = ArchiveLimits {
+        max_total_bytes: 10,
+        ..ArchiveLimits::default()
+    };
+    let summary = extract_archive_with_limits(archive.as_slice(), &sandbox.dest, &limits).unwrap();
+    assert_eq!(summary.total_bytes, 10);
+    assert_eq!(summary.entries_extracted, 2);
+}
+
+#[test]
+fn total_byte_limit_exceeded_does_not_create_parent_dirs_for_rejected_file() {
+    let sandbox = TestSandbox::new("total-limit-no-parent-dir");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("first.txt", b"123456")
+        .file("nested/dir/second.txt", b"78901")
+        .build();
+
+    let limits = ArchiveLimits {
+        max_total_bytes: 10,
+        ..ArchiveLimits::default()
+    };
+    let result = extract_archive_with_limits(archive.as_slice(), &sandbox.dest, &limits);
+    assert!(matches!(
+        result,
+        Err(ArchiveSafetyError::TotalSizeLimitExceeded { .. })
+    ));
+    assert!(!sandbox.dest.join("nested").exists());
 }
 
 #[test]

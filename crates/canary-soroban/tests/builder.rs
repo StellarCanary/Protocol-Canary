@@ -15,14 +15,14 @@ use canary_soroban::{
 };
 use stellar_strkey::{
     ed25519::{MuxedAccount as StrkeyMuxedAccount, PublicKey as StrkeyPublicKey},
-    Contract as StrkeyContract,
+    Contract as StrkeyContract, MuxedContract as StrkeyMuxedContract,
 };
 use stellar_xdr::{
     AccountId, BumpSequenceOp, ContractExecutable, ContractId, ContractIdPreimage,
     ContractIdPreimageFromAddress, Duration, Hash, HostFunction, Int128Parts, Int256Parts, Limits,
-    MuxedEd25519Account, Operation, OperationBody, PublicKey, ReadXdr, ScAddress, ScBytes, ScMap,
-    ScMapEntry, ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope, UInt128Parts,
-    UInt256Parts, Uint256,
+    MuxedContract, MuxedEd25519Account, Operation, OperationBody, PublicKey, ReadXdr, ScAddress,
+    ScBytes, ScMap, ScMapEntry, ScVal, ScVec, SequenceNumber, TimePoint, TransactionEnvelope,
+    UInt128Parts, UInt256Parts, Uint256,
 };
 
 /// A well-formed but arbitrary account/contract pair (all-zero payload bytes)
@@ -579,12 +579,198 @@ fn rejects_an_m_address_with_a_bad_checksum() {
 }
 
 #[test]
+fn encodes_muxed_account_id_boundaries_and_nested_collections() {
+    for id in [0_u64, u64::MAX] {
+        let muxed = StrkeyMuxedAccount {
+            ed25519: [0xab; 32],
+            id,
+        }
+        .to_string()
+        .to_string();
+        let values = encode(vec![
+            ScValInput::Address(muxed.clone()),
+            ScValInput::Vec(vec![ScValInput::Address(muxed.clone())]),
+            ScValInput::Map(vec![(ScValInput::Address(muxed), ScValInput::U32(1))]),
+        ]);
+        let expected = ScVal::Address(ScAddress::MuxedAccount(MuxedEd25519Account {
+            id,
+            ed25519: Uint256([0xab; 32]),
+        }));
+        assert_eq!(values[0], expected);
+        assert_eq!(
+            values[1],
+            ScVal::Vec(Some(ScVec(vec![expected.clone()].try_into().unwrap())))
+        );
+        assert_eq!(
+            values[2],
+            ScVal::Map(Some(ScMap(
+                vec![ScMapEntry {
+                    key: expected,
+                    val: ScVal::U32(1),
+                }]
+                .try_into()
+                .unwrap()
+            )))
+        );
+    }
+}
+
+#[test]
+fn duplicate_muxed_address_map_keys_are_rejected_with_the_key_description() {
+    let muxed = StrkeyMuxedAccount {
+        ed25519: [9; 32],
+        id: 12345,
+    }
+    .to_string()
+    .to_string();
+    let err = build_err(vec![ScValInput::Map(vec![
+        (ScValInput::Address(muxed.clone()), ScValInput::U32(1)),
+        (ScValInput::Address(muxed.clone()), ScValInput::U32(2)),
+    ])]);
+    match &err {
+        BuilderError::DuplicateMapKey { key } => {
+            assert!(key.contains(&muxed), "{key}");
+        }
+        other => panic!("expected DuplicateMapKey, got {other:?}"),
+    }
+}
+
+#[test]
+fn rejects_truncated_and_corrupted_m_addresses() {
+    let valid = StrkeyMuxedAccount {
+        ed25519: [5; 32],
+        id: 42,
+    }
+    .to_string()
+    .to_string();
+    let truncated = &valid[..valid.len() - 4];
+    let mut corrupted_prefix = valid.clone();
+    corrupted_prefix.replace_range(1..2, if &valid[1..2] == "A" { "B" } else { "A" });
+
+    for bad in [truncated, corrupted_prefix.as_str(), "MAAAAAAA"] {
+        let err = build_err(vec![ScValInput::Address(bad.to_string())]);
+        assert!(
+            matches!(
+                err,
+                BuilderError::ArgumentConversionError {
+                    kind: "address",
+                    ..
+                }
+            ),
+            "{bad:?}: expected address ArgumentConversionError, got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_a_g_address_with_a_bad_checksum() {
     let mut address = account_strkey(7);
     let last = address.pop().unwrap();
     address.push(if last == 'A' { 'B' } else { 'A' });
     let message = conversion_message(build_err(vec![ScValInput::Address(address)]));
     assert!(message.contains("not a valid address"), "{message}");
+}
+
+/// Distinct bytes, so a reordered or truncated contract ID cannot compare equal.
+fn distinct_contract_id() -> [u8; 32] {
+    std::array::from_fn(|index| index as u8 + 1)
+}
+
+fn muxed_contract_strkey(contract_id: [u8; 32], id: u64) -> String {
+    StrkeyMuxedContract { contract_id, id }
+        .to_string()
+        .to_string()
+}
+
+#[test]
+fn encodes_a_muxed_contract_address_across_the_id_range() {
+    let contract_id = distinct_contract_id();
+    for id in [0, 42, u64::MAX] {
+        let address = muxed_contract_strkey(contract_id, id);
+        assert!(address.starts_with('W'), "{address}");
+        assert_eq!(
+            encode(vec![ScValInput::Address(address)]),
+            vec![ScVal::Address(ScAddress::MuxedContract(MuxedContract {
+                id,
+                contract_id: ContractId(Hash(contract_id)),
+            }))],
+            "muxed id {id}"
+        );
+    }
+}
+
+#[test]
+fn encodes_a_muxed_contract_address_inside_vec_and_map() {
+    let contract_id = distinct_contract_id();
+    let input = ScValInput::Address(muxed_contract_strkey(contract_id, 7));
+    let expected = ScVal::Address(ScAddress::MuxedContract(MuxedContract {
+        id: 7,
+        contract_id: ContractId(Hash(contract_id)),
+    }));
+    let values = encode(vec![
+        ScValInput::Vec(vec![input.clone()]),
+        ScValInput::Map(vec![(input, ScValInput::U32(1))]),
+    ]);
+    assert_eq!(
+        values,
+        vec![
+            ScVal::Vec(Some(ScVec(vec![expected.clone()].try_into().unwrap()))),
+            ScVal::Map(Some(ScMap(
+                vec![ScMapEntry {
+                    key: expected,
+                    val: ScVal::U32(1),
+                }]
+                .try_into()
+                .unwrap()
+            ))),
+        ]
+    );
+}
+
+#[test]
+fn rejects_a_w_address_with_a_bad_checksum() {
+    let valid = muxed_contract_strkey(distinct_contract_id(), 42);
+    // Corrupt a character in the middle of the payload: the string stays
+    // well-formed base32 of the right length, so only the checksum is wrong.
+    let mut corrupted = valid.into_bytes();
+    corrupted[20] = if corrupted[20] == b'A' { b'B' } else { b'A' };
+    let corrupted = String::from_utf8(corrupted).unwrap();
+    let message = conversion_message(build_err(vec![ScValInput::Address(corrupted)]));
+    assert!(message.contains("not a valid address"), "{message}");
+}
+
+#[test]
+fn rejects_malformed_w_addresses() {
+    let valid = muxed_contract_strkey(distinct_contract_id(), 42);
+    let contract = contract_strkey(9);
+    for bad in [
+        "W".to_string(),
+        "WABC".to_string(),
+        valid[..valid.len() - 1].to_string(),
+        format!("{valid}A"),
+        valid.to_lowercase(),
+        format!(" {valid}"),
+        // Not base32.
+        format!("{}1", &valid[..valid.len() - 1]),
+        // A contract strkey relabelled as a muxed contract.
+        format!("W{}", &contract[1..]),
+    ] {
+        let message = conversion_message(build_err(vec![ScValInput::Address(bad.clone())]));
+        assert!(
+            message.contains("not a valid address"),
+            "{bad:?}: {message}"
+        );
+    }
+}
+
+/// A seed is recognised by its prefix before any strkey decoding, so the
+/// `W...` support must not change how one is reported.
+#[test]
+fn address_diagnostics_name_w_addresses_without_echoing_a_seed() {
+    let seed = format!("S{}", "B".repeat(68));
+    let message = conversion_message(build_err(vec![ScValInput::Address(seed.clone())]));
+    assert!(!message.contains(&seed), "the seed must not be echoed");
+    assert!(message.contains("W... muxed contract"), "{message}");
 }
 
 #[test]
@@ -1280,4 +1466,126 @@ fn rejects_invalid_create_contract_v2_inputs() {
             ..
         }
     ));
+}
+
+#[test]
+fn builds_create_contract_v2_with_muxed_deployer_and_uppercase_hex_prefixes() {
+    let muxed = StrkeyMuxedAccount {
+        ed25519: [6; 32],
+        id: 99,
+    }
+    .to_string()
+    .to_string();
+    let spec = CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: muxed,
+            salt: format!("0X{}", "12".repeat(32)),
+        },
+        executable: ContractExecutableInput::WasmHash(format!("0X{}", "34".repeat(32))),
+        constructor_args: vec![ScValInput::Symbol("init".to_string())],
+        sequence_number: 0,
+    };
+
+    let base64 = build_create_contract_v2_transaction_envelope(&spec).expect("builds");
+    let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+        .expect("the built envelope must decode as valid XDR");
+    let TransactionEnvelope::Tx(envelope) = envelope else {
+        panic!("expected a transaction envelope");
+    };
+    assert!(envelope.signatures.is_empty());
+    assert_eq!(envelope.tx.fee, 100);
+    assert_eq!(envelope.tx.seq_num, SequenceNumber(0));
+    let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+        panic!("expected InvokeHostFunction");
+    };
+    assert!(invoke.auth.is_empty());
+    let HostFunction::CreateContractV2(create_args) = &invoke.host_function else {
+        panic!("expected CreateContractV2");
+    };
+    assert_eq!(
+        create_args.contract_id_preimage,
+        ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+            address: ScAddress::MuxedAccount(MuxedEd25519Account {
+                id: 99,
+                ed25519: Uint256([6; 32]),
+            }),
+            salt: Uint256([0x12; 32]),
+        })
+    );
+    assert_eq!(
+        create_args.executable,
+        ContractExecutable::Wasm(Hash([0x34; 32]))
+    );
+}
+
+#[test]
+fn rejects_create_contract_v2_invalid_lengths_source_and_constructor_args() {
+    let valid_salt = "00".repeat(32);
+
+    let bad_source = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: "bad".to_string(),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: valid_salt.clone(),
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        bad_source,
+        BuilderError::InvalidSourceAccount { .. }
+    ));
+
+    for bad_hex in ["0xabc".to_string(), "aa".repeat(31), "aa".repeat(33)] {
+        let salt_err = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+            source_account: account_strkey(1),
+            preimage: ContractIdPreimageInput::Address {
+                address: account_strkey(2),
+                salt: bad_hex.clone(),
+            },
+            executable: ContractExecutableInput::StellarAsset,
+            constructor_args: Vec::new(),
+            sequence_number: 1,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            salt_err,
+            BuilderError::ArgumentConversionError { kind: "salt", .. }
+        ));
+
+        let hash_err = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+            source_account: account_strkey(1),
+            preimage: ContractIdPreimageInput::Address {
+                address: account_strkey(2),
+                salt: valid_salt.clone(),
+            },
+            executable: ContractExecutableInput::WasmHash(bad_hex),
+            constructor_args: Vec::new(),
+            sequence_number: 1,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            hash_err,
+            BuilderError::ArgumentConversionError {
+                kind: "wasm_hash",
+                ..
+            }
+        ));
+    }
+
+    let bad_ctor = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: valid_salt,
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: vec![ScValInput::Symbol("x".repeat(33))],
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(bad_ctor, BuilderError::InvalidArgument(_)));
 }

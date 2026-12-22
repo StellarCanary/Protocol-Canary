@@ -1223,6 +1223,43 @@ fn total_byte_limit_checked_before_creating_next_output_file() {
 }
 
 #[test]
+fn total_byte_limit_exact_boundary_and_empty_file_succeed() {
+    let sandbox = TestSandbox::new("total-limit-exact");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("exact.txt", b"0123456789")
+        .file("empty.txt", b"")
+        .build();
+
+    let limits = ArchiveLimits {
+        max_total_bytes: 10,
+        ..ArchiveLimits::default()
+    };
+    let summary = extract_archive_with_limits(archive.as_slice(), &sandbox.dest, &limits).unwrap();
+    assert_eq!(summary.total_bytes, 10);
+    assert_eq!(summary.entries_extracted, 2);
+}
+
+#[test]
+fn total_byte_limit_exceeded_does_not_create_parent_dirs_for_rejected_file() {
+    let sandbox = TestSandbox::new("total-limit-no-parent-dir");
+    let archive = ArchiveFixtureBuilder::new()
+        .file("first.txt", b"123456")
+        .file("nested/dir/second.txt", b"78901")
+        .build();
+
+    let limits = ArchiveLimits {
+        max_total_bytes: 10,
+        ..ArchiveLimits::default()
+    };
+    let result = extract_archive_with_limits(archive.as_slice(), &sandbox.dest, &limits);
+    assert!(matches!(
+        result,
+        Err(ArchiveSafetyError::TotalSizeLimitExceeded { .. })
+    ));
+    assert!(!sandbox.dest.join("nested").exists());
+}
+
+#[test]
 fn directory_entry_with_nonzero_size_is_rejected() {
     let sandbox = TestSandbox::new("dir-nonzero-size");
     let mut tar_buf = Vec::new();

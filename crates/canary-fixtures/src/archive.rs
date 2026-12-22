@@ -554,7 +554,7 @@ fn perform_extraction<R: Read>(
                 Ok(n) => n,
                 Err(e) => return Err(map_io_error(e)),
             };
-            file_bytes += n as u64;
+            file_bytes = file_bytes.saturating_add(n as u64);
             if file_bytes > limits.max_file_bytes {
                 return Err(ArchiveSafetyError::FileSizeLimitExceeded {
                     path: path_str.to_string(),
@@ -562,7 +562,7 @@ fn perform_extraction<R: Read>(
                     limit: limits.max_file_bytes,
                 });
             }
-            total_uncompressed_bytes += n as u64;
+            total_uncompressed_bytes = total_uncompressed_bytes.saturating_add(n as u64);
             if total_uncompressed_bytes > limits.max_total_bytes {
                 return Err(ArchiveSafetyError::TotalSizeLimitExceeded {
                     bytes: total_uncompressed_bytes,

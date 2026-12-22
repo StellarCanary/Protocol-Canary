@@ -1365,3 +1365,125 @@ fn rejects_invalid_create_contract_v2_inputs() {
         }
     ));
 }
+
+#[test]
+fn builds_create_contract_v2_with_muxed_deployer_and_uppercase_hex_prefixes() {
+    let muxed = StrkeyMuxedAccount {
+        ed25519: [6; 32],
+        id: 99,
+    }
+    .to_string()
+    .to_string();
+    let spec = CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: muxed,
+            salt: format!("0X{}", "12".repeat(32)),
+        },
+        executable: ContractExecutableInput::WasmHash(format!("0X{}", "34".repeat(32))),
+        constructor_args: vec![ScValInput::Symbol("init".to_string())],
+        sequence_number: 0,
+    };
+
+    let base64 = build_create_contract_v2_transaction_envelope(&spec).expect("builds");
+    let envelope = TransactionEnvelope::from_xdr_base64(&base64, Limits::none())
+        .expect("the built envelope must decode as valid XDR");
+    let TransactionEnvelope::Tx(envelope) = envelope else {
+        panic!("expected a transaction envelope");
+    };
+    assert!(envelope.signatures.is_empty());
+    assert_eq!(envelope.tx.fee, 100);
+    assert_eq!(envelope.tx.seq_num, SequenceNumber(0));
+    let OperationBody::InvokeHostFunction(invoke) = &envelope.tx.operations[0].body else {
+        panic!("expected InvokeHostFunction");
+    };
+    assert!(invoke.auth.is_empty());
+    let HostFunction::CreateContractV2(create_args) = &invoke.host_function else {
+        panic!("expected CreateContractV2");
+    };
+    assert_eq!(
+        create_args.contract_id_preimage,
+        ContractIdPreimage::Address(ContractIdPreimageFromAddress {
+            address: ScAddress::MuxedAccount(MuxedEd25519Account {
+                id: 99,
+                ed25519: Uint256([6; 32]),
+            }),
+            salt: Uint256([0x12; 32]),
+        })
+    );
+    assert_eq!(
+        create_args.executable,
+        ContractExecutable::Wasm(Hash([0x34; 32]))
+    );
+}
+
+#[test]
+fn rejects_create_contract_v2_invalid_lengths_source_and_constructor_args() {
+    let valid_salt = "00".repeat(32);
+
+    let bad_source = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: "bad".to_string(),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: valid_salt.clone(),
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: Vec::new(),
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(
+        bad_source,
+        BuilderError::InvalidSourceAccount { .. }
+    ));
+
+    for bad_hex in ["0xabc".to_string(), "aa".repeat(31), "aa".repeat(33)] {
+        let salt_err = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+            source_account: account_strkey(1),
+            preimage: ContractIdPreimageInput::Address {
+                address: account_strkey(2),
+                salt: bad_hex.clone(),
+            },
+            executable: ContractExecutableInput::StellarAsset,
+            constructor_args: Vec::new(),
+            sequence_number: 1,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            salt_err,
+            BuilderError::ArgumentConversionError { kind: "salt", .. }
+        ));
+
+        let hash_err = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+            source_account: account_strkey(1),
+            preimage: ContractIdPreimageInput::Address {
+                address: account_strkey(2),
+                salt: valid_salt.clone(),
+            },
+            executable: ContractExecutableInput::WasmHash(bad_hex),
+            constructor_args: Vec::new(),
+            sequence_number: 1,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            hash_err,
+            BuilderError::ArgumentConversionError {
+                kind: "wasm_hash",
+                ..
+            }
+        ));
+    }
+
+    let bad_ctor = build_create_contract_v2_transaction_envelope(&CreateContractV2Spec {
+        source_account: account_strkey(1),
+        preimage: ContractIdPreimageInput::Address {
+            address: account_strkey(2),
+            salt: valid_salt,
+        },
+        executable: ContractExecutableInput::StellarAsset,
+        constructor_args: vec![ScValInput::Symbol("x".repeat(33))],
+        sequence_number: 1,
+    })
+    .unwrap_err();
+    assert!(matches!(bad_ctor, BuilderError::InvalidArgument(_)));
+}

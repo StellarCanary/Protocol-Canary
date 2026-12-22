@@ -233,7 +233,6 @@ mod tests {
         decode, decode_ledger_close_meta, decode_ledger_entry, decode_ledger_header,
         decode_transaction_envelope, DecodedValue, XdrTypeName,
     };
-    use stellar_xdr::Limits;
     use stellar_xdr::{
         ContractExecutable, ContractId, Hash, MuxedContract, MuxedEd25519Account, ScAddress, ScVal,
         StellarValue, Uint256,
@@ -359,7 +358,7 @@ mod tests {
         // The specialized typed encoder: serialising the concrete `ScVal`
         // type directly must produce the canonical protocol bytes.
         let specialized = value
-            .to_xdr_base64(Limits::none())
+            .to_xdr_base64(xdr_limits())
             .expect("specialized encoding");
         assert_eq!(
             specialized, expected_base64,

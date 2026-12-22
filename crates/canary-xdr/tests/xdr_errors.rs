@@ -761,3 +761,53 @@ fn rejects_oversized_xdr_payload_with_length_limit() {
         "expected LengthLimitExceeded, got {err:?}"
     );
 }
+
+#[test]
+fn encode_rejects_excessively_nested_and_oversized_scval() {
+    use canary_xdr::{encode, DecodedValue};
+    use stellar_xdr::{ScBytes, ScVal, ScVec, VecM};
+
+    let mut deep = ScVal::Void;
+    for _ in 0..80 {
+        let vec = VecM::try_from(vec![deep]).unwrap();
+        deep = ScVal::Vec(Some(ScVec(vec)));
+    }
+    let depth_err = encode(&DecodedValue::ScVal(deep))
+        .expect_err("encode must reject excessively nested ScVal");
+    assert!(
+        matches!(depth_err, stellar_xdr::Error::DepthLimitExceeded),
+        "expected DepthLimitExceeded, got {depth_err:?}"
+    );
+
+    let oversized = vec![0u8; canary_xdr::decoder::MAX_XDR_BYTES + 64];
+    let wide = ScVal::Bytes(ScBytes(oversized.try_into().unwrap()));
+    let len_err =
+        encode(&DecodedValue::ScVal(wide)).expect_err("encode must reject oversized ScVal");
+    assert!(
+        matches!(len_err, stellar_xdr::Error::LengthLimitExceeded),
+        "expected LengthLimitExceeded, got {len_err:?}"
+    );
+}
+
+#[test]
+fn decode_and_encode_allow_moderately_nested_scval_within_depth_limit() {
+    use canary_xdr::{decode, encode, DecodedValue, XdrTypeName};
+    use stellar_xdr::{ScVal, ScVec, VecM};
+
+    // Each ScVal::Vec(Some(ScVec(VecM))) layer consumes multiple stellar-xdr
+    // recursion frames, so 15 layers stays well under MAX_XDR_DEPTH (64).
+    let mut within_limit = ScVal::U32(7);
+    for _ in 0..15 {
+        let vec = VecM::try_from(vec![within_limit]).unwrap();
+        within_limit = ScVal::Vec(Some(ScVec(vec)));
+    }
+
+    let b64 = encode(&DecodedValue::ScVal(within_limit.clone()))
+        .expect("moderately nested ScVal within MAX_XDR_DEPTH must encode");
+    let decoded = decode(XdrTypeName::ScVal, &b64)
+        .expect("moderately nested ScVal within MAX_XDR_DEPTH must decode");
+    match decoded {
+        DecodedValue::ScVal(val) => assert_eq!(val, within_limit),
+        other => panic!("expected ScVal, got {other:?}"),
+    }
+}

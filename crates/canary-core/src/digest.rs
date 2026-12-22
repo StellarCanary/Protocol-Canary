@@ -2,6 +2,8 @@
 
 use sha2::{Digest, Sha256};
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 /// Hashes `parts` as one message and returns the lowercase hex digest.
 ///
 /// Each part is framed with its length (8 bytes, little endian) before its
@@ -13,11 +15,14 @@ pub fn sha256_hex(parts: &[&[u8]]) -> String {
         hasher.update((part.len() as u64).to_le_bytes());
         hasher.update(part);
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let digest = hasher.finalize();
+    // Two characters per byte, so the string never has to grow.
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+        hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+    }
+    hex
 }
 
 #[cfg(test)]
@@ -129,6 +134,25 @@ mod tests {
                 "not lowercase hex: {digest}"
             );
         }
+    }
+
+    #[test]
+    fn hex_encoding_matches_the_standard_formatter() {
+        // Enough digests to cover every byte value, including those whose
+        // leading hex digit is zero and must not be dropped.
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..256_u32 {
+            let part = n.to_le_bytes();
+            let mut hasher = Sha256::new();
+            hasher.update((part.len() as u64).to_le_bytes());
+            hasher.update(part);
+            let raw = hasher.finalize();
+            seen.extend(raw.iter().copied());
+
+            let expected: String = raw.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(sha256_hex(&[&part]), expected);
+        }
+        assert_eq!(seen.len(), 256, "every byte value is exercised");
     }
 
     #[test]

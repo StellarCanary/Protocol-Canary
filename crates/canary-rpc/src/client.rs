@@ -1038,12 +1038,17 @@ impl HttpRpcClient {
             ));
         }
         if response.status().is_server_error() {
+            let retry_after = if response.status().as_u16() == 503 {
+                parse_retry_after_seconds(response.headers())
+            } else {
+                None
+            };
             return Err((
                 RpcError::Transport {
                     method: method.to_string(),
                     message: format!("server returned status {}", response.status()),
                 },
-                None,
+                retry_after,
             ));
         }
         if !response.status().is_success() {

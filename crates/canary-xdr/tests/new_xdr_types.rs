@@ -642,3 +642,120 @@ fn populated_transaction_result_and_meta_v3_v4_roundtrip_json_and_reject_invalid
         );
     }
 }
+
+#[test]
+fn populated_soroban_transaction_meta_and_diagnostic_event_roundtrip_json_and_runner() {
+    use canary_xdr::{
+        decode_diagnostic_event, decode_soroban_transaction_meta, encode_diagnostic_event,
+        encode_soroban_transaction_meta,
+    };
+    use stellar_xdr::{
+        ContractEvent, ContractEventBody, ContractEventType, ContractEventV0, ContractId, ScSymbol,
+    };
+
+    let contract_event = ContractEvent {
+        ext: ExtensionPoint::V0,
+        contract_id: Some(ContractId(Hash([0xAB; 32]))),
+        type_: ContractEventType::Contract,
+        body: ContractEventBody::V0(ContractEventV0 {
+            topics: vec![ScVal::Symbol(ScSymbol("transfer".try_into().unwrap()))]
+                .try_into()
+                .unwrap(),
+            data: ScVal::I128(stellar_xdr::Int128Parts { hi: 0, lo: 1_000 }),
+        }),
+    };
+
+    let diag_success = DiagnosticEvent {
+        in_successful_contract_call: true,
+        event: contract_event.clone(),
+    };
+    let diag_failed = DiagnosticEvent {
+        in_successful_contract_call: false,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: None,
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![ScVal::Symbol(ScSymbol("fn_call".try_into().unwrap()))]
+                    .try_into()
+                    .unwrap(),
+                data: ScVal::Void,
+            }),
+        },
+    };
+
+    let soroban_meta = SorobanTransactionMeta {
+        ext: SorobanTransactionMetaExt::V0,
+        events: vec![contract_event].try_into().unwrap(),
+        return_value: ScVal::U64(42),
+        diagnostic_events: vec![diag_success.clone(), diag_failed.clone()]
+            .try_into()
+            .unwrap(),
+    };
+
+    // Typed helpers must agree byte-for-byte with the generic encode/decode paths.
+    let typed_meta_b64 = encode_soroban_transaction_meta(&soroban_meta).expect("encodes meta");
+    let generic_meta_b64 = encode(&DecodedValue::SorobanTransactionMeta(Box::new(
+        soroban_meta.clone(),
+    )))
+    .expect("encodes generic meta");
+    assert_eq!(typed_meta_b64, generic_meta_b64);
+    assert_eq!(
+        decode_soroban_transaction_meta(&typed_meta_b64).expect("decodes typed meta"),
+        soroban_meta
+    );
+
+    let typed_event_b64 = encode_diagnostic_event(&diag_success).expect("encodes event");
+    let generic_event_b64 = encode(&DecodedValue::DiagnosticEvent(diag_success.clone()))
+        .expect("encodes generic event");
+    assert_eq!(typed_event_b64, generic_event_b64);
+    assert_eq!(
+        decode_diagnostic_event(&typed_event_b64).expect("decodes typed event"),
+        diag_success
+    );
+
+    // Truncated and trailing-byte inputs must fail for typed helpers too.
+    assert!(decode_soroban_transaction_meta(&typed_meta_b64[..typed_meta_b64.len() / 2]).is_err());
+    assert!(decode_diagnostic_event(&typed_event_b64[..typed_event_b64.len() / 2]).is_err());
+
+    let cases = [
+        (
+            XdrTypeName::SorobanTransactionMeta,
+            DecodedValue::SorobanTransactionMeta(Box::new(soroban_meta)),
+        ),
+        (
+            XdrTypeName::DiagnosticEvent,
+            DecodedValue::DiagnosticEvent(diag_success),
+        ),
+        (
+            XdrTypeName::DiagnosticEvent,
+            DecodedValue::DiagnosticEvent(diag_failed),
+        ),
+    ];
+
+    for (index, (type_name, value)) in cases.iter().enumerate() {
+        assert_generic_roundtrip(*type_name, value);
+        let base64 = encode(value).expect("encodes");
+        let json_text = serde_json::to_string_pretty(&value.to_json().unwrap()).unwrap();
+
+        let roundtrip_body = format!(
+            "id = \"p28-xdr-soroban-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"soroban meta/event roundtrip\"\ntype = \"{type_name}\"\nkind = \"roundtrip\"\nvalue_base64 = \"{base64}\"\n"
+        );
+        let fixture = XdrFixture::from_loaded(
+            &parse_fixture_str(&roundtrip_body, Path::new("soroban.toml")).unwrap(),
+        )
+        .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+
+        let json_body = format!(
+            "id = \"p28-xdr-soroban-json-{index}\"\nprotocol = 28\nsurface = \"xdr\"\ncategory = \"xdr-types\"\ndescription = \"soroban meta/event json\"\ntype = \"{type_name}\"\nkind = \"decode-json-equals\"\nvalue_base64 = \"{base64}\"\nexpected_json = '''\n{json_text}\n'''\n"
+        );
+        let fixture = XdrFixture::from_loaded(
+            &parse_fixture_str(&json_body, Path::new("soroban.toml")).unwrap(),
+        )
+        .unwrap();
+        let result = DefaultXdrRunner.run(&fixture, &test_context()).unwrap();
+        assert_eq!(result.status, Status::Pass, "{result:?}");
+    }
+}

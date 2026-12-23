@@ -524,6 +524,29 @@ pub fn decode_signer_key(base64_text: &str) -> Result<SignerKey, XdrDecodeError>
     read_xdr_from_base64(XdrTypeName::SignerKey, base64_text)
 }
 
+/// Decodes base64 SorobanTransactionMeta XDR.
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `SorobanTransactionMeta`, or when
+/// bytes remain after the value. Re-encoding the result with
+/// [`crate::encode_soroban_transaction_meta`] reproduces the input byte for
+/// byte.
+pub fn decode_soroban_transaction_meta(
+    base64_text: &str,
+) -> Result<SorobanTransactionMeta, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::SorobanTransactionMeta, base64_text)
+}
+
+/// Decodes base64 DiagnosticEvent XDR.
+///
+/// Fails with [`XdrDecodeError`] when the input is not valid base64, when
+/// the decoded bytes are not a complete `DiagnosticEvent`, or when bytes
+/// remain after the value. Re-encoding the result with
+/// [`crate::encode_diagnostic_event`] reproduces the input byte for byte.
+pub fn decode_diagnostic_event(base64_text: &str) -> Result<DiagnosticEvent, XdrDecodeError> {
+    read_xdr_from_base64(XdrTypeName::DiagnosticEvent, base64_text)
+}
+
 /// Decodes `base64` as the named XDR type.
 ///
 /// An error here is a real decode failure, not a tool bug: it is the

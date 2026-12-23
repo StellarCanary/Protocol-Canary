@@ -1,9 +1,10 @@
 //! Re-encoding a previously decoded XDR value.
 
 use stellar_xdr::{
-    AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, DataEntry, LedgerCloseMeta,
-    LedgerEntry, LedgerHeader, LedgerKey, LiquidityPoolEntry, MuxedAccount, OfferEntry, SignerKey,
-    TransactionEnvelope, TrustLineEntry, TtlEntry, WriteXdr,
+    AccountEntry, Asset, ClaimableBalanceEntry, ConfigSettingEntry, DataEntry, DiagnosticEvent,
+    LedgerCloseMeta, LedgerEntry, LedgerHeader, LedgerKey, LiquidityPoolEntry, MuxedAccount,
+    OfferEntry, SignerKey, SorobanTransactionMeta, TransactionEnvelope, TrustLineEntry, TtlEntry,
+    WriteXdr,
 };
 
 use crate::decoder::{xdr_limits, DecodedValue};
@@ -203,6 +204,28 @@ pub fn encode_signer_key(key: &SignerKey) -> Result<String, stellar_xdr::Error> 
     key.to_xdr_base64(xdr_limits())
 }
 
+/// Encodes `meta` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any value produced by
+/// [`crate::decode_soroban_transaction_meta`],
+/// `encode_soroban_transaction_meta(decode_soroban_transaction_meta(bytes))`
+/// reproduces `bytes` exactly.
+pub fn encode_soroban_transaction_meta(
+    meta: &SorobanTransactionMeta,
+) -> Result<String, stellar_xdr::Error> {
+    meta.to_xdr_base64(xdr_limits())
+}
+
+/// Encodes `event` as canonical base64 XDR.
+///
+/// `stellar-xdr`'s XDR writer is deterministic, so for any value produced by
+/// [`crate::decode_diagnostic_event`],
+/// `encode_diagnostic_event(decode_diagnostic_event(bytes))` reproduces
+/// `bytes` exactly.
+pub fn encode_diagnostic_event(event: &DiagnosticEvent) -> Result<String, stellar_xdr::Error> {
+    event.to_xdr_base64(xdr_limits())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,7 +233,6 @@ mod tests {
         decode, decode_ledger_close_meta, decode_ledger_entry, decode_ledger_header,
         decode_transaction_envelope, DecodedValue, XdrTypeName,
     };
-    use stellar_xdr::Limits;
     use stellar_xdr::{
         ContractExecutable, ContractId, Hash, MuxedContract, MuxedEd25519Account, ScAddress, ScVal,
         StellarValue, Uint256,
@@ -336,7 +358,7 @@ mod tests {
         // The specialized typed encoder: serialising the concrete `ScVal`
         // type directly must produce the canonical protocol bytes.
         let specialized = value
-            .to_xdr_base64(Limits::none())
+            .to_xdr_base64(xdr_limits())
             .expect("specialized encoding");
         assert_eq!(
             specialized, expected_base64,

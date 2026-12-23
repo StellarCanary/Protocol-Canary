@@ -152,6 +152,90 @@ async fn get_transactions_rejects_missing_required_fields_and_maps_json_rpc_erro
     assert!(matches!(rpc_err, RpcError::MethodNotAvailable { .. }));
 }
 
+#[tokio::test]
+async fn get_transactions_multi_page_cursor_flow() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransactions",
+            "params": { "startLedger": 100, "pagination": { "limit": 1 } }
+        })))
+        .respond_with(success_envelope(json!({
+            "latestLedger": 150,
+            "transactions": [
+                { "ledger": 100, "status": "SUCCESS" }
+            ],
+            "cursor": "100-1"
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "getTransactions",
+            "params": {
+                "startLedger": 100,
+                "pagination": { "cursor": "100-1", "limit": 1 }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "latestLedger": 150,
+                "transactions": [
+                    { "ledger": 101, "status": "FAILED" }
+                ],
+                "cursor": "101-1"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = HttpRpcClient::new(server.uri());
+    let page1 = client
+        .get_transactions(100, None, Some(1))
+        .await
+        .expect("page 1 succeeds");
+    assert_eq!(page1.transactions.len(), 1);
+    assert_eq!(page1.transactions[0].status, "SUCCESS");
+
+    let page2 = client
+        .get_transactions(100, page1.cursor.as_deref(), Some(1))
+        .await
+        .expect("page 2 succeeds");
+    assert_eq!(page2.transactions.len(), 1);
+    assert_eq!(page2.transactions[0].ledger, 101);
+    assert_eq!(page2.transactions[0].status, "FAILED");
+    assert_eq!(page2.cursor.as_deref(), Some("101-1"));
+}
+
+#[tokio::test]
+async fn get_transactions_rejects_http_400_without_retrying() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+
+    let client = HttpRpcClient::new(server.uri());
+    let err = client
+        .get_transactions(100, None, None)
+        .await
+        .expect_err("HTTP 400 must fail");
+    assert!(matches!(err, RpcError::InvalidResponse { .. }), "{err:?}");
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1, "HTTP 400 must not be retried");
+}
+
 fn context() -> ExecutionContext {
     ExecutionContext {
         protocol: ProtocolVersion(28),

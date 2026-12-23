@@ -506,6 +506,114 @@ fn delay_for_attempt_with_jitter_is_bounded_by_base_plus_quarter_and_max_delay()
     }
 }
 
+#[test]
+fn delay_for_attempt_with_jitter_is_deterministic_and_varies_across_seeds() {
+    let policy = RetryPolicy {
+        max_attempts: 4,
+        base_delay: Duration::from_millis(100),
+        max_delay: Duration::from_millis(1_000),
+    };
+    let a = policy.delay_for_attempt_with_jitter(2, 42);
+    let b = policy.delay_for_attempt_with_jitter(2, 42);
+    assert_eq!(a, b, "same (attempt, seed) must be deterministic");
+
+    let distinct: std::collections::HashSet<Duration> = (0..16)
+        .map(|seed| policy.delay_for_attempt_with_jitter(2, seed))
+        .collect();
+    assert!(
+        distinct.len() > 1,
+        "different seeds should spread jitter across the bounded range"
+    );
+
+    let zero_policy = RetryPolicy::from_retries(2, Duration::ZERO);
+    assert_eq!(
+        zero_policy.delay_for_attempt_with_jitter(1, 7),
+        Duration::ZERO
+    );
+}
+
+#[tokio::test]
+async fn retry_after_zero_retries_without_waiting_for_base_delay() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "0"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "passphrase": "Test SDF Network ; September 2015",
+                "protocolVersion": 28
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = HttpRpcClient::new(server.uri()).with_retry_policy(RetryPolicy {
+        max_attempts: 2,
+        base_delay: Duration::from_millis(500),
+        max_delay: Duration::from_secs(1),
+    });
+
+    let started = Instant::now();
+    let info = client.get_network().await.expect("retry succeeds");
+    let elapsed = started.elapsed();
+
+    assert_eq!(info.protocol_version, 28);
+    assert_eq!(request_count(&server).await, 2);
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "Retry-After: 0 should retry immediately without waiting base_delay, took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn retry_after_whitespace_and_503_are_honored_up_to_max_delay() {
+    for (status, header_val) in [(429, " 3600 "), (503, "3600")] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", header_val))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "passphrase": "Test SDF Network ; September 2015",
+                    "protocolVersion": 28
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = HttpRpcClient::new(server.uri()).with_retry_policy(RetryPolicy {
+            max_attempts: 2,
+            base_delay: Duration::from_millis(1),
+            max_delay: Duration::from_millis(80),
+        });
+
+        let started = Instant::now();
+        let info = client.get_network().await.expect("retry succeeds");
+        let elapsed = started.elapsed();
+
+        assert_eq!(info.protocol_version, 28);
+        assert_eq!(request_count(&server).await, 2);
+        assert!(
+            elapsed >= Duration::from_millis(80) && elapsed < Duration::from_secs(5),
+            "HTTP {status} Retry-After={header_val:?} should honor max_delay (80ms), took {elapsed:?}"
+        );
+    }
+}
+
 // ── Request timeouts (issue #501) ──────────────────────────────────────
 
 /// A response that misses the configured per-request deadline becomes
